@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.1 (2026-12-23)
 
 Found by testing with Claude, as a connector added by its URL.
 
