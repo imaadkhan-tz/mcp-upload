@@ -13,6 +13,7 @@ import inspect
 import logging
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from typing import Literal
 
 import httpx
 import pytest
@@ -802,3 +803,29 @@ async def test_on_complete_and_telemetry_cover_sinks_and_raw_uploads(upstream: U
         ("kept", "completed", 11),
     ]
     assert telemetry.refusals == ["too_large"]
+
+
+@pytest.mark.parametrize("encoding", ["raw", "multipart"])
+@pytest.mark.parametrize("spelling", ["content-type", "CONTENT-TYPE"])
+async def test_backend_gets_one_content_type_however_the_author_spelled_theirs(
+    upstream: Upstream, encoding: Literal["raw", "multipart"], spelling: str
+) -> None:
+    destination = Destination(
+        name="files",
+        url="http://backend.test/files/{id}",
+        headers={spelling: "application/x-author", "X-Key": "k"},
+        encoding=encoding,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream.handler)) as http:
+        gateway = UploadGateway(
+            base_url=BASE_URL, registry=Registry(destination), store=MemoryStore(), http=http
+        )
+        issued = await gateway.issue("files")
+        app = Starlette(routes=gateway.routes())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+            files = {"file": ("a.txt", b"hello", "text/plain")}
+            assert (await client.post(issued.upload_url, files=files)).status_code == 200
+    sent = upstream.requests[0].headers
+    expected = "text/plain" if encoding == "raw" else "multipart/form-data"
+    assert [v.split(";")[0] for v in sent.get_list("content-type")] == [expected]
+    assert sent["x-key"] == "k"
