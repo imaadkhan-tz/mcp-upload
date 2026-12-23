@@ -1,8 +1,36 @@
 # Testing it
 
-How to run the test suite, the end-to-end stress harness behind the measurements in the
+What was attacked and what happened, how to run the test suite, the end-to-end stress harness behind the measurements in the
 changelog, the nightly job that runs it, and how to compare two versions. Back to the
 [README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+
+## What was attacked, and the results
+
+Each guarantee below was attacked with [the stress harness](#the-stress-harness), mostly over
+real sockets with the gateway, a backend and the load in separate processes. Measured
+on one machine:
+
+| Guarantee | Attack | Result |
+|---|---|---|
+| Part headers cannot exhaust memory | A 64 MiB part header, `max_size` 1 MiB | Refused after 2 MiB, gateway at 56 MB |
+| Slow clients cannot hold every slot | 32 slow clients against 40 honest uploads | 28 honest uploads completed, slow clients cut at 35 s |
+| The concurrency cap holds | A burst against `max_in_flight=8` | 8 at the backend at once |
+| A completed upload has exactly the bytes sent | 3,000 randomized multipart bodies | 0 completed with wrong bytes |
+| Bytes that differ from a declared size or digest are never committed | 100 wrong digests and 50 wrong sizes | All refused, none committed |
+| Another user cannot see or claim your file | 50 lookups by another user, and their claims | 0 leaks, no claim won |
+| A ticket is redeemed once and a file is claimed once | 100 simultaneous posts of one ticket to two gateway processes sharing one Redis, and concurrent claims | One winner each |
+| A crashed upload still gets an answer | A gateway killed mid-upload | `abandoned` 33 s after restart |
+| The files extension works end to end | 50 concurrent good flows, plus several files per call, 8 second calls at once, altered bytes, missing bytes, changed arguments and clients without the extension | 130 of 130 on each framework, with PUT and with form uploads |
+| SEP-2631 works end to end | 50 concurrent good flows, plus mismatched, oversize, repeated and other-owner flows | 90 of 90 on each framework |
+
+The protections cost some throughput: one 1 GiB upload streams at 878 MiB/s, against
+999 MiB/s on 0.3.0, medians of three alternating runs. The
+[changelog](https://github.com/imaad786/mcp-upload/blob/main/CHANGELOG.md) records the
+release each figure comes from, with the same runs against 0.3.0 for comparison.
+
+A nightly CI job reruns most of these against real sockets and a real Redis, along
+with the multipart fuzz and the flows of both extensions, and fails on any broken invariant. The
+slow-client and crash runs are not in it.
 
 ## Development
 

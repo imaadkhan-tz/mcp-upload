@@ -76,8 +76,9 @@ first. The tool answers with upload targets, the client sends the bytes and call
 The [draft](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md)
 leaves the upload endpoint, the size and digest checks and the single use to the server,
 and those are what the gateway does. Staging and checks on the content are your
-backend's. Claude supports it for connectors from
-its directory, and not for
+backend's. Claude has supported it
+[since December 18, 2026](https://claude.com/changelog/files-now-work-with-connectors),
+for connectors from its directory, and not for
 [custom connectors](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them).
 [Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension)
 shows how.
@@ -98,3 +99,13 @@ else (the filesystem sink writes where you point it). The files extension is a d
 that may still change. The Tasks extension tier is not built: the
 official SDK's 2.2.0 release notes still list SEP-2663 as unimplemented, so there is
 nothing to negotiate against yet.
+
+## Others who reached the same pattern
+
+The pattern has been arrived at independently by several implementers, among them
+[Notion's MCP server](https://developers.notion.com/guides/mcp/mcp-supported-tools),
+[FutureSearch](https://futuresearch.ai/blog/mcp-large-dataset-upload/) and
+[zenk-co/mcp-upload-kit](https://github.com/zenk-co/mcp-upload-kit). The earliest
+request for it in the MCP repository is
+[discussion #1197](https://github.com/modelcontextprotocol/modelcontextprotocol/discussions/1197),
+from December 2024.

@@ -5,7 +5,9 @@ from a plain tool to the official files extension, with or without a person pres
 [README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
 
 Install first, with `pip install "mcp-upload[mcp]"` for the official SDK or
-`pip install "mcp-upload[fastmcp]"` for FastMCP 4.x.
+`pip install "mcp-upload[fastmcp]"` for FastMCP 4.x. FastMCP 4.x builds on the official
+SDK 2.x, so the two can also be installed together. The core has no dependency on either.
+The library targets protocol revision 2026-07-28.
 
 ## How it works
 
@@ -38,6 +40,11 @@ Install first, with `pip install "mcp-upload[mcp]"` for the official SDK or
    destination is the filesystem sink.
 4. The record survives redemption and holds the outcome: the filename, media type,
    size, SHA-256, or a failure code. A tool reads it back on request.
+
+This diagram shows that flow, and below it the older one from
+[SEP-2631](#filesauthorizeupload-sep-2631), where the client uploads first:
+
+![Two ways a file reaches an MCP tool with mcp-upload](https://raw.githubusercontent.com/imaad786/mcp-upload/main/assets/flow.svg)
 
 ## Who can complete an upload
 
@@ -740,6 +747,20 @@ without the `uri` member. Keep the `uri` only when you know they will not try.
 
 SEP-2631 never became part of the specification. It's closed, so the method name and
 shapes here won't change.
+
+## Stability
+
+From 1.0 the library follows semantic versioning. The public API is every name in
+`mcp_upload.__all__`, the adapters in `mcp_upload.adapters`, `mcp_upload.sinks`,
+`mcp_upload.client`, `mcp_upload.redis_store`, the error codes in `ERROR_STATUS` and
+the JSON shapes the endpoint returns. Anything starting with an underscore is not.
+
+The wire shapes in `mcp_files` and `fastmcp_files` follow the official files extension,
+which is an [open draft](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3635).
+When it changes, the library will follow it in a minor release and say so in the
+changelog. `files/authorizeUpload`, `FileValue` and `FileTransferDescriptor` follow
+SEP-2631, which is closed, so they stay as they are. Everything else changes only in a
+major release.
 
 ## Running the example
 

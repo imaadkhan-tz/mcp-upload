@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 44 960 320" width="960" height="320" role="img" aria-labelledby="t d"><title id="t">How a file reaches an MCP tool with mcp-upload</title><desc id="d">A tool returns a single-use upload URL. Whoever holds the file POSTs it there. The gateway redeems the ticket once and streams the bytes to your backend or sink. The tool reports completed with size and SHA-256. MCP messages carry only a URL, and the bytes go over HTTP.</desc><style>
+text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #1f2328; }
+.mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 14.5px; }
+.muted { fill: #59636e; }
+.title { font-size: 17px; font-weight: 600; }
+.cap { font-size: 14.5px; fill: #59636e; }
+.strong { font-weight: 600; }
+.c-mcp { fill: #0969da; }
+.c-byte { fill: #bc4c00; }
+.lane { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1; }
+.box { fill: #ffffff; stroke: #d1d9e0; stroke-width: 1.25; }
+.dest { fill: #ffffff; stroke: #bc4c00; stroke-width: 1.5; }
+.num-mcp { fill: #0969da; }
+.num-byte { fill: #bc4c00; }
+.num { fill: #ffffff; font-size: 13.5px; font-weight: 700; }
+.a-mcp { stroke: #0969da; stroke-width: 2; fill: none; }
+.a-byte { stroke: #bc4c00; stroke-width: 3.5; fill: none; }
+.a-step { stroke: #59636e; stroke-width: 1.75; fill: none; stroke-dasharray: 5 4; }
+.h-mcp { fill: #0969da; }
+.h-byte { fill: #bc4c00; }
+.h-step { fill: #59636e; }
+.lbl-bg { fill: #f6f8fa; }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6edf3; }
+  .muted, .cap { fill: #9198a1; }
+  .c-mcp { fill: #4493f8; }
+  .c-byte { fill: #f0883e; }
+  .lane { fill: #151b23; stroke: #3d444d; }
+  .box { fill: #0d1117; stroke: #3d444d; }
+  .dest { fill: #0d1117; stroke: #f0883e; }
+  .num-mcp { fill: #4493f8; }
+  .num-byte { fill: #f0883e; }
+  .num { fill: #0d1117; }
+  .a-mcp { stroke: #4493f8; }
+  .a-byte { stroke: #f0883e; }
+  .a-step { stroke: #9198a1; }
+  .h-mcp { fill: #4493f8; }
+  .h-byte { fill: #f0883e; }
+  .h-step { fill: #9198a1; }
+  .lbl-bg { fill: #151b23; }
+}
+</style><defs><marker id="m-mcp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="h-mcp" d="M0,0 L10,5 L0,10 z" /></marker><marker id="m-byte" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="h-byte" d="M0,0 L10,5 L0,10 z" /></marker><marker id="m-step" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path class="h-step" d="M0,0 L10,5 L0,10 z" /></marker></defs><rect class="lane" x="20" y="46" width="920" height="151" rx="10" /><text x="36" y="68"><tspan class="strong c-mcp">MCP</tspan><tspan class="muted">  carries a URL, never the bytes</tspan></text><rect class="lane" x="20" y="211" width="920" height="151" rx="10" /><text x="36" y="233"><tspan class="strong c-byte">HTTP</tspan><tspan class="muted">  carries the file bytes</tspan></text><rect class="box" x="34" y="80" width="290" height="103" rx="8" /><circle class="num-mcp" cx="56" cy="101" r="11" /><text class="num" x="56" y="106" text-anchor="middle">1</text><text x="74" y="105" class="cap"><tspan>model → server</tspan></text><text x="48" y="129"><tspan class="mono">tools/call request_upload</tspan></text><text x="48" y="150"><tspan>gateway issues a single-use ticket</tspan></text><text x="48" y="171"><tspan>tool returns </tspan><tspan class="mono">upload.url</tspan></text><rect class="box" x="214" y="245" width="266" height="103" rx="8" /><circle class="num-byte" cx="236" cy="266" r="11" /><text class="num" x="236" y="271" text-anchor="middle">2</text><text x="254" y="270" class="cap"><tspan>whoever holds the file</tspan></text><text x="228" y="294"><tspan>a person, on the upload page,</tspan></text><text x="228" y="315"><tspan>or an agent: </tspan><tspan class="mono">curl -F file=@…</tspan></text><text x="228" y="336"><tspan>POSTs it to the URL</tspan></text><rect class="box" x="526" y="245" width="236" height="103" rx="8" /><circle class="num-byte" cx="548" cy="266" r="11" /><text class="num" x="548" y="271" text-anchor="middle">3</text><text x="566" y="270" class="cap"><tspan>gateway</tspan></text><text x="540" y="294"><tspan>checks the headers</tspan></text><text x="540" y="315"><tspan>redeems the ticket, once</tspan></text><text x="540" y="336"><tspan>streams the bytes on</tspan></text><rect class="dest" x="800" y="245" width="126" height="103" rx="8" /><text x="863" y="293.5" text-anchor="middle"><tspan class="strong">your backend</tspan></text><text x="863" y="315.5" text-anchor="middle"><tspan class="strong">or sink</tspan></text><rect class="box" x="566" y="80" width="360" height="103" rx="8" /><circle class="num-mcp" cx="588" cy="101" r="11" /><text class="num" x="588" y="106" text-anchor="middle">4</text><text x="606" y="105" class="cap"><tspan>tool reports the outcome</tspan></text><text x="580" y="129"><tspan class="mono">completed</tspan><tspan>, with size and SHA-256</tspan></text><text x="580" y="150"><tspan class="mono">check_upload</tspan><tspan> reads it later.</tspan></text><text x="580" y="171"><tspan>the upload response carries it too</tspan></text><path class="a-mcp" d="M262,183 L262,243" marker-end="url(#m-mcp)" /><rect class="lbl-bg" x="268.0" y="204.0" width="96.0" height="20" rx="3" /><text x="272" y="219.0"><tspan class="mono">upload.url</tspan></text><path class="a-byte" d="M480,296.5 L523,296.5" marker-end="url(#m-byte)" /><path class="a-byte" d="M762,296.5 L797,296.5" marker-end="url(#m-byte)" /><path class="a-step" d="M640,245 L640,185" marker-end="url(#m-step)" /><rect class="lbl-bg" x="646.0" y="204.0" width="53.6" height="20" rx="3" /><text x="650" y="219.0"><tspan class="muted">record</tspan></text></svg>
