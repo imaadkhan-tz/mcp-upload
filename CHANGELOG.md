@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-23)
 
 [Limits for each user](guide/usage.md#limits-for-each-user), so one can't use up what
 everybody shares. Both are off until you set them, and both need an `owner`.
@@ -18,7 +18,7 @@ everybody shares. Both are off until you set them, and both need an `owner`.
 
 Live, one user asked for 400 tickets at once and sent slow uploads, against 20 others:
 
-| | 1.4.1 | Now, with limits of 10 and 4 |
+| | 1.4.1 | 1.5.0, with limits of 10 and 4 |
 |---|---|---|
 | Others given a ticket, when the store holds 300 | 0 of 20 | 20 of 20 |
 | Others whose upload got in, with 24 at once | 0 of 20 | 20 of 20 |
