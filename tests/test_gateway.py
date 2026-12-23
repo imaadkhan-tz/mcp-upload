@@ -11,9 +11,10 @@ import base64
 import hashlib
 import inspect
 import logging
+import unicodedata
 from collections.abc import AsyncIterator
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -561,6 +562,24 @@ async def test_ticket_for_one_destination_streams_only_there(
     issued = await issue(gateway, "images")
     await post(client, issued.upload_url, [("file", "a.png", PNG, "image/png")])
     assert str(upstream.requests[0].url).startswith("http://backend.test/images/")
+
+
+def test_a_very_long_filename_is_cut_before_it_is_normalized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Normalizing takes time quadratic in a run of combining marks: two seconds for a name
+    # of 100,000, with the event loop held. The bound is what is tested, not the time.
+    seen: list[int] = []
+    normalize = unicodedata.normalize
+
+    def measured(form: Any, text: str) -> str:
+        seen.append(len(text))
+        return normalize(form, text)
+
+    monkeypatch.setattr("mcp_upload.multipart.unicodedata.normalize", measured)
+    name = sanitize_filename("dir/a" + "\u0301\u0316" * 5000 + ".pdf")
+    assert max(seen) <= 4096
+    assert name.endswith(".pdf") and len(name.encode()) <= 255
 
 
 # ----- backend failures -----------------------------------------------------------------

@@ -230,10 +230,13 @@ def sanitize_filename(name: str | None, default: str = "upload") -> str:
     as ``invoiceexe.jpg``. The result is cut to 255 bytes of UTF-8, the usual
     filesystem limit, on a character boundary. An empty or dot-only result falls back
     to the default.
+
+    Only the last 4,096 characters are read. Normalizing takes time quadratic in a run of
+    combining marks, so an unbounded name could hold the event loop for minutes.
     """
     if not name:
         return default
-    base = unicodedata.normalize("NFC", name)
+    base = unicodedata.normalize("NFC", name[-4096:])
     base = "".join(ch for ch in base if unicodedata.category(ch) not in _INVISIBLE)
     base = PurePosixPath(base.replace("\\", "/")).name
     base = _CONTROL_CHARS.sub("", base).strip()
