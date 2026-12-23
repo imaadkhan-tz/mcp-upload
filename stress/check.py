@@ -1,12 +1,13 @@
 """Fail on any broken invariant in the stress harness's results.
 
-Reads the JSON that ``run.py`` writes and, optionally, what ``fuzz.py`` and
-``sep_flow.py`` print, and exits 1 with one line per violation. Only invariants that
-hold on any machine are checked: bytes, counts of winners, refusals and leftovers.
-Throughput, latency and memory figures vary with the runner and are never compared.
+Reads the JSON that ``run.py`` writes and, optionally, what ``fuzz.py``,
+``sep_flow.py`` and ``files_flow.py`` print, and exits 1 with one line per violation.
+Only invariants that hold on any machine are checked: bytes, counts of winners,
+refusals and leftovers. Throughput, latency and memory figures vary with the runner
+and are never compared.
 
     python stress/check.py results.json [--require name,...]
-    python stress/check.py --fuzz fuzz.txt --sep-flow sep_flow.json
+    python stress/check.py --fuzz fuzz.txt --sep-flow sep_flow.json --files-flow files_flow.json
 
 A scenario, or a part of one, that reports ``{"supported": false}`` is skipped, unless
 it is named in ``--require``: a required scenario must be present and supported.
@@ -408,7 +409,7 @@ def check_fuzz(path: Path, out: Problems) -> None:
 
 
 def last_json_object(text: str) -> Any:
-    """The report ``sep_flow.py`` prints, even if a child process wrote lines before it."""
+    """The report a flow script prints, even if a child process wrote lines before it."""
     decoder = json.JSONDecoder()
     found: Any = None
     for at in [0] + [i + 1 for i, ch in enumerate(text) if ch == "\n"]:
@@ -420,20 +421,34 @@ def last_json_object(text: str) -> Any:
     return found
 
 
-def check_sep_flow(path: Path, out: Problems) -> None:
+FLOWS = {
+    "sep_flow": ("good", "mismatch", "oversize", "double", "other_owner"),
+    "files_flow": (
+        "good",
+        "several",
+        "race",
+        "altered",
+        "missing",
+        "changed",
+        "undeclared",
+    ),
+}
+
+
+def check_flow(which: str, path: Path, out: Problems) -> None:
     report = last_json_object(path.read_text())
     if not isinstance(report, dict) or "scenarios" not in report:
-        out.append(f"sep_flow: no report in {path}")
+        out.append(f"{which}: no report in {path}")
         return
     scenarios: dict[str, Any] = report["scenarios"]
-    for name in ("good", "mismatch", "oversize", "double", "other_owner"):
+    for name in FLOWS[which]:
         entry = scenarios.get(name)
         if not isinstance(entry, dict):
-            out.append(f"sep_flow.{name} missing")
+            out.append(f"{which}.{name} missing")
         elif entry.get("failed") != 0 or entry.get("passed") != entry.get("flows"):
             errors = entry.get("errors", [])
             out.append(
-                f"sep_flow.{name}: {entry.get('passed')}/{entry.get('flows')} passed, "
+                f"{which}.{name}: {entry.get('passed')}/{entry.get('flows')} passed, "
                 f"{entry.get('failed')} failed {errors}"
             )
     backend = report.get("backend") or {}
@@ -442,11 +457,11 @@ def check_sep_flow(path: Path, out: Problems) -> None:
     matching = backend.get("commits_matching_sent_sha256")
     if not (commits == expected == matching) or not isinstance(commits, int):
         out.append(
-            f"sep_flow.backend: {commits!r} commits, {expected!r} expected, "
+            f"{which}.backend: {commits!r} commits, {expected!r} expected, "
             f"{matching!r} matching the bytes sent"
         )
     if report.get("all_passed") is not True:
-        out.append(f"sep_flow.all_passed = {report.get('all_passed')!r}")
+        out.append(f"{which}.all_passed = {report.get('all_passed')!r}")
 
 
 def main() -> int:
@@ -455,9 +470,10 @@ def main() -> int:
     parser.add_argument("--require", default="", help="scenarios that must be present")
     parser.add_argument("--fuzz", type=Path, help="what fuzz.py printed")
     parser.add_argument("--sep-flow", type=Path, help="what sep_flow.py printed")
+    parser.add_argument("--files-flow", type=Path, help="what files_flow.py printed")
     args = parser.parse_args()
-    if not (args.run or args.fuzz or args.sep_flow):
-        parser.error("give a run.py JSON, --fuzz or --sep-flow")
+    if not (args.run or args.fuzz or args.sep_flow or args.files_flow):
+        parser.error("give a run.py JSON, --fuzz, --sep-flow or --files-flow")
     required = [n for n in args.require.split(",") if n]
     if required and not args.run:
         parser.error("--require needs a run.py JSON")
@@ -469,10 +485,11 @@ def main() -> int:
     if args.fuzz:
         check_fuzz(args.fuzz, problems)
         notes.append(f"{'FAIL' if any(p.startswith('fuzz') for p in problems) else 'ok'} fuzz")
-    if args.sep_flow:
-        check_sep_flow(args.sep_flow, problems)
-        failed = any(p.startswith("sep_flow") for p in problems)
-        notes.append(f"{'FAIL' if failed else 'ok'} sep_flow")
+    for which, path in (("sep_flow", args.sep_flow), ("files_flow", args.files_flow)):
+        if path:
+            check_flow(which, path, problems)
+            failed = any(p.startswith(which) for p in problems)
+            notes.append(f"{'FAIL' if failed else 'ok'} {which}")
     for note in notes:
         print(note)
     if problems:

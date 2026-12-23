@@ -30,6 +30,9 @@ else:
 #: anything of its own into a ``_meta`` object.
 EXTENSION_ID = "me.imaadkhan/upload-ticket"
 
+#: The official file uploads and downloads extension. See ``mcp_upload.adapters.mcp_files``.
+FILES_EXTENSION_ID = "io.modelcontextprotocol/files"
+
 
 class FileDigest(TypedDict):
     """``value`` is base64url without padding, as SEP-2631 specifies."""

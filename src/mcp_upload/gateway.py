@@ -342,6 +342,16 @@ class UploadGateway:
         """False when the bearer token is the only credential and URLs carry none."""
         return self._ticket_in_url
 
+    @property
+    def raw_uploads(self) -> bool:
+        """True when an upload may be a raw body as well as a form."""
+        return self._raw_uploads
+
+    @property
+    def retention(self) -> timedelta:
+        """How long a record is kept after its ticket was issued."""
+        return self._retention
+
     async def issue(
         self,
         destination: str,

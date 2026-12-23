@@ -70,6 +70,16 @@ jobs:
           # sep_flow.py exits 1 when a flow fails; check.py reports which one.
           uv run --no-sync python stress/sep_flow.py > stress-results/sep_flow.json || true
           uv run --no-sync python stress/check.py --sep-flow stress-results/sep_flow.json
+      - name: Files extension flows
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -n 10240
+          mkdir -p stress-results
+          for form in "" --form; do
+            out="stress-results/files_flow$form.json"
+            uv run --no-sync python stress/files_flow.py $form > "$out" || true
+            uv run --no-sync python stress/check.py --files-flow "$out"
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
