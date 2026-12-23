@@ -59,7 +59,7 @@ A `Destination` needs a `name` and either a `url` or a `sink`.
 | `headers` | none | Extra headers for your backend, such as its own credential |
 | `encoding` | `raw` | `multipart` sends a form instead of the bare file |
 | `field_name` | `file` | The form field, with `encoding="multipart"` |
-| `timeout` | 60 seconds | How long to wait on your backend at each step |
+| `timeout` | 60 seconds | How long to wait on your backend at each step. For a `sink`, how long it may take over one chunk, and to finish at the end |
 
 ## Each upload
 
