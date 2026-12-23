@@ -87,7 +87,9 @@ ceiling) run in the before-and-after comparisons for each release.
   proxy are yours to configure.
 - **Owners.** Pass `owner` when you issue tickets on a server with more than one user.
   Without it, anyone who learns a record id can read that file's name, size and
-  digest.
+  digest. Pass it to `status`, `claim` and `resolve_file` too. A call that leaves it out
+  checks nothing, and one that passes `None`, as for a request with no token, sees only
+  records issued without an owner. Before 1.3.0 `None` also checked nothing.
 - **Destinations.** A destination is an address inside your network that the server
   will stream client-supplied bytes to. Register only endpoints built to receive
   uploads. Nothing a client sends can change which destination is used, but the

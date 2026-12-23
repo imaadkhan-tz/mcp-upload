@@ -21,7 +21,16 @@ from .gateway import ERROR_STATUS, ClaimRefused, Issued, UploadError, UploadGate
 from .resolve import FileReferenceError, resolve_file
 from .sinks import IncomingFile, Sink, UploadAborted
 from .store import MemoryStore, SqliteStore, Store, StoreFull
-from .tickets import ClaimError, Constraints, Outcome, Record, RedeemError, Status
+from .tickets import (
+    ANY_OWNER,
+    AnyOwner,
+    ClaimError,
+    Constraints,
+    Outcome,
+    Record,
+    RedeemError,
+    Status,
+)
 from .types import (
     AwaitingUpload,
     FileDigest,
@@ -34,7 +43,9 @@ from .types import (
 __version__ = "1.2.1"
 
 __all__ = [
+    "ANY_OWNER",
     "ERROR_STATUS",
+    "AnyOwner",
     "AwaitingUpload",
     "ClaimError",
     "ClaimRefused",

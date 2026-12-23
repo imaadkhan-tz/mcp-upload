@@ -270,9 +270,10 @@ def build(args: argparse.Namespace) -> Starlette:
     async def claim(request: Request) -> JSONResponse:
         if not caps["claim"]:
             return unsupported("claim")
-        owner = request.query_params.get("owner")
+        # Left out when the caller names nobody: since 1.3.0 None is an unknown user.
+        kwargs = {k: v for k, v in request.query_params.items() if k == "owner"}
         try:
-            file = await gateway.claim(request.path_params["id"], owner=owner)
+            file = await gateway.claim(request.path_params["id"], **kwargs)
         except mcp_upload.ClaimRefused as exc:
             return JSONResponse({"refused": str(exc.reason)})
         return JSONResponse({"claimed": True, "file": dict(file)})

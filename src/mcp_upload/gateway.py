@@ -71,6 +71,8 @@ from .sinks import IncomingFile, UploadAborted
 from .store import Store, StoreFull
 from .telemetry import Telemetry
 from .tickets import (
+    ANY_OWNER,
+    AnyOwner,
     ClaimError,
     Constraints,
     Outcome,
@@ -445,7 +447,11 @@ class UploadGateway:
         return Issued(record=record, secret=secret, upload_url=self.upload_url(secret))
 
     async def resume(
-        self, record_id: str, secret: str | None = None, *, owner: str | None = None
+        self,
+        record_id: str,
+        secret: str | None = None,
+        *,
+        owner: str | None | AnyOwner = ANY_OWNER,
     ) -> Issued | None:
         """The ``Issued`` for a ticket minted earlier, so a caller can describe the same
         upload again, for example when a client retries before uploading.
@@ -453,8 +459,8 @@ class UploadGateway:
         ``secret`` must be the ticket the record was issued with. It is checked against
         the stored hash, so a wrong one gets ``None`` rather than a URL. On a gateway
         with ``ticket_in_url=False`` no secret is needed. ``None`` also when the record
-        is unknown or bound to a different owner. The record may be in any state, and
-        the caller decides whether describing it again makes sense.
+        is unknown or not visible to ``owner``, as in ``status``. The record may be in
+        any state, and the caller decides whether describing it again makes sense.
         """
         record = await self._store.get(record_id)
         if record is None or not _visible(record, owner):
@@ -534,9 +540,14 @@ class UploadGateway:
             "upload": upload,
         }
 
-    async def status(self, record_id: str, *, owner: str | None = None) -> UploadStatus:
+    async def status(
+        self, record_id: str, *, owner: str | None | AnyOwner = ANY_OWNER
+    ) -> UploadStatus:
         """The state of a record. Pass ``owner`` whenever the question comes from a
-        user: a record bound to a different owner is then reported as unknown."""
+        user: a record bound to a different owner is then reported as unknown.
+
+        ``None`` is a user you could not identify, who sees only records issued without
+        an owner. Leaving ``owner`` out, or passing ``ANY_OWNER``, checks nothing."""
         record = await self._store.get(record_id)
         if record is None or not _visible(record, owner):
             return {"id": record_id, "status": "unknown"}
@@ -566,10 +577,10 @@ class UploadGateway:
         limit = timedelta(seconds=self._upload_timeout) + _ABANDON_GRACE
         return now > record.redeemed_at + limit
 
-    async def claim(self, record_id: str, *, owner: str | None = None) -> FileValue:
+    async def claim(self, record_id: str, *, owner: str | None | AnyOwner = ANY_OWNER) -> FileValue:
         """Take a completed upload for use, once. The first claim wins and every later
         one raises ``ClaimRefused``, so two tool calls naming the same file cannot both
-        act on it. A record bound to another owner is refused as unknown."""
+        act on it. A record ``owner`` may not see, as in ``status``, is refused as unknown."""
         record = await self._store.get(record_id)
         if record is None or not _visible(record, owner):
             raise ClaimRefused(ClaimError.NOT_FOUND)
@@ -1521,8 +1532,8 @@ def _expected_sha256(digest: FileDigest | str | None) -> str | None:
     return sha256_hex(digest["value"])
 
 
-def _visible(record: Record, owner: str | None) -> bool:
-    return owner is None or record.owner is None or record.owner == owner
+def _visible(record: Record, owner: str | None | AnyOwner) -> bool:
+    return owner is ANY_OWNER or record.owner is None or record.owner == owner
 
 
 def _owned_by(record: Record, principal: str | None, *, strict: bool) -> bool:

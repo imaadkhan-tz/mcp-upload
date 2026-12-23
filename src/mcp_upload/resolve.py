@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 
 from .gateway import ClaimRefused, UploadGateway
+from .tickets import ANY_OWNER, AnyOwner
 from .types import FileValue
 
 # What tickets.new_id produces: "up_" and base64url characters.
@@ -50,7 +51,11 @@ def parse_file_uri(gateway: UploadGateway, uri: str) -> str:
 
 
 async def resolve_file(
-    gateway: UploadGateway, uri: str, *, owner: str | None = None, claim: bool = True
+    gateway: UploadGateway,
+    uri: str,
+    *,
+    owner: str | None | AnyOwner = ANY_OWNER,
+    claim: bool = True,
 ) -> FileValue:
     """The completed upload ``uri`` names, as a ``FileValue`` with its measured size
     and digest.
@@ -58,7 +63,8 @@ async def resolve_file(
     With ``claim`` (the default) the upload is taken for use exactly once, atomically,
     so two tool calls naming the same URI cannot both act on it. Without it the record
     is only read. Pass ``owner`` whenever tickets are issued with one; a record bound
-    to someone else is then reported as not found.
+    to someone else is then reported as not found, and with ``None``, a user you could not
+    identify, so is every record that has an owner.
     """
     record_id = parse_file_uri(gateway, uri)
     if claim:

@@ -70,7 +70,7 @@ A `Destination` needs a `name` and either a `url` or a `sink`.
 | `ttl` | the gateway's | Shorter or longer, up to the gateway's `retention` |
 | `max_size` | the destination's | A larger value than the destination's has no effect |
 | `accept` | the destination's | A type the destination doesn't allow is an error |
-| `owner` | none | The only user who can see or claim the file |
+| `owner` | none | The only user who can see or claim the file. Pass it to `status` and `claim` as well |
 | `expected_size` | none | The exact size the file must have |
 | `expected_digest` | none | The exact SHA-256 the file must have |
 
