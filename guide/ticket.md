@@ -119,7 +119,8 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
    two same-named parts are how a request passes validation on one and delivers the
    other. Filenames are reduced to a base name before forwarding, and a part without
    one is named `upload`.
-6. The terminal state is recorded.
+6. The terminal state is recorded. While the store is failing the gateway keeps trying for
+   15 seconds before it answers, and it says `completed` only once the record is stored.
 
 | Code | HTTP | Meaning |
 |---|---|---|
@@ -139,7 +140,8 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `invalid_media_type` | 400 | Declared type is not a valid `type/subtype`, or its parameters are malformed. Ticket untouched on a raw upload. |
 | `unsupported_media_type` | 415 | Declared type not in the accept list. Ticket untouched on a raw upload. |
 | `client_disconnected` | 400 | Recorded on the record. No response reaches the client. |
-| `abandoned` | (status only) | The process streaming the upload died. Reported once `upload_timeout` plus 30 s has passed. |
+| `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels the request, as a clean shutdown does. If the process was killed, reported once `upload_timeout` plus 30 s has passed. |
+| `not_recorded` | 500 | Your backend took the file, but the store could not record it, so no tool can see it. The log and `on_complete` name the record. |
 | `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed |
 | `upstream_closed_early` | 502 | The backend answered, or a sink returned, before the end of the upload |
 | `sink_failed` | 502 | A sink raised, or did not return within the destination's `timeout` after the body ended. Never echoed. |

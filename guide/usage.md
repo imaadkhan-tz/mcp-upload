@@ -414,6 +414,8 @@ without polling:
 async def ingest(record: Record) -> None:
     if record.status is Status.COMPLETED:
         await queue.put(record.id)
+    elif record.outcome.error == "not_recorded":
+        ...  # the backend has this file and no tool can use it, so delete it
 
 
 gateway = UploadGateway(..., on_complete=ingest)

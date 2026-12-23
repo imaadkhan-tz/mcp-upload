@@ -32,6 +32,8 @@ Four things the library cannot do for you.
   backend credential goes if one is needed. It stays in memory and is never logged or
   returned. A sink runs in the server's event loop: anything blocking belongs in a
   thread, as the filesystem sink does.
+- **Shutdown.** Call `await gateway.aclose()` when the server stops, then the store's
+  `aclose()` if it has one. That waits for outcomes still being recorded.
 - **Logs.** The library logs through the `mcp_upload` logger: record ids, destination
   names and outcome codes, never the ticket or the upload URL. Your access logs will
   hold the ticket URL, so scrub the path or accept that a leaked log yields tickets
