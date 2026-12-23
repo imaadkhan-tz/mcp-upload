@@ -106,7 +106,8 @@ The older `files/authorizeUpload` request from SEP-2631
 - A completed upload has exactly the bytes that were sent.
 - A file that is too big, or that doesn't match its declared size or checksum, is refused
   before your backend gets the end of it.
-- With an `owner` set, another user can't see or claim the file.
+- With an `owner` set, another user can't see or claim the file. You can also
+  [limit each user's links and uploads](guide/usage.md#limits-for-each-user).
 - A tool picks a destination by name. It can never supply a URL, host or path.
 
 [What was attacked, and the results](guide/testing.md#what-was-attacked-and-the-results)

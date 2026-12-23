@@ -32,6 +32,7 @@ Only the person who writes the server can change them. Whoever uploads a file ca
 | `ttl` | 15 minutes | How long an upload link works |
 | `retention` | 24 hours | How long the result can be looked up. At least as long as `ttl` |
 | `max_in_flight` | 100 | How many uploads can run at once in one process. `None` removes the cap |
+| `max_in_flight_per_owner` | none | How many of those can belong to one `owner`, see [Limits for each user](usage.md#limits-for-each-user) |
 | `upload_timeout` | 1 hour | The longest one upload can take. `None` removes the limit |
 | `stall_timeout` | 30 seconds | A client that sends less than `stall_min_bytes` in this time is cut off. `None` turns it off |
 | `stall_min_bytes` | 65536 | See `stall_timeout` |
@@ -92,6 +93,7 @@ default gives a link that lasts under seven minutes, and Claude asks for at leas
 
 | Store | Setting | Default | What it does |
 |---|---|---|---|
+| All three | `max_open_per_owner` | none | How many unused links one `owner` can hold, see [Limits for each user](usage.md#limits-for-each-user) |
 | `MemoryStore` | `max_records` | 10000 | How many uploads it remembers at once |
 | `SqliteStore` | `max_records` | 100000 | The same. `None` removes the cap |
 | `SqliteStore` | `timeout` | 10 seconds | How long to wait for a locked database |

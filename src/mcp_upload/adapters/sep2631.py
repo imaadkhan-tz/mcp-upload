@@ -32,6 +32,7 @@ Any other name is ``-32602`` with ``{"reason": "destinationNotAllowed", "allowed
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -42,12 +43,14 @@ from pydantic import BaseModel, ConfigDict
 from ..destinations import Destination, UnknownDestination
 from ..gateway import UploadGateway
 from ..multipart import split_media_type
-from ..store import StoreFull
+from ..store import OwnerFull, StoreFull
 from ..tickets import Constraints, sha256_hex
 from ..types import EXTENSION_ID, FileDigest, FileValue
 
 if TYPE_CHECKING:
     from mcp.server.context import ServerRequestContext
+
+logger = logging.getLogger("mcp_upload")
 
 #: Reverse-DNS identifier for the pattern this library implements. The prefix is a
 #: domain Imaad owns, per SEP-2133, and is not an MCP-organization namespace.
@@ -178,7 +181,17 @@ class AuthorizeUpload:
                 expected_size=params.size,
                 expected_digest=digest,
             )
+        except OwnerFull as exc:
+            logger.warning(
+                "refused a file for %s: its owner is at the limit of %d unused tickets",
+                name,
+                exc.limit,
+            )
+            raise MCPError(
+                code=INTERNAL_ERROR, message=str(exc), data={"reason": "ownerFull"}
+            ) from None
         except StoreFull:
+            logger.warning("refused a file for %s: the ticket store is full", name)
             raise MCPError(
                 code=INTERNAL_ERROR,
                 message="too many uploads are pending, try again later",

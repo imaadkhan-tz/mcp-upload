@@ -15,6 +15,7 @@ on one machine:
 | Part headers cannot exhaust memory | A 64 MiB part header, `max_size` 1 MiB | Refused after 2 MiB, gateway at 56 MB |
 | A stalled client is cut off | 32 clients sending one byte every 5 s against 40 honest uploads | 28 honest uploads completed, slow clients cut at 35 s |
 | The concurrency cap holds | A burst against `max_in_flight=8` | 8 at the backend at once |
+| One user can't use up what the others need | One user asks for 400 tickets at once and sends 10 slow uploads, against 20 others, with both [limits](usage.md#limits-for-each-user) set | On each store the one got 10 tickets and ran 4 uploads, and the others got all 20 of theirs |
 | A completed upload has exactly the bytes sent | 3,000 randomized multipart bodies | 0 completed with wrong bytes |
 | Bytes that differ from a declared size or digest are never committed | 100 wrong digests and 50 wrong sizes | All refused, none committed |
 | Another user cannot see or claim your file | 50 lookups by another user, and their claims | 0 leaks, no claim won |
@@ -54,9 +55,9 @@ as separate processes over real sockets, and the gateway's memory is sampled fro
 outside. It covers sustained throughput, hundreds of concurrent uploads, slow clients,
 oversized part headers, epilogues, bursts past the concurrency cap, a mixed run
 with failing clients and a flaky backend, uploads into function and filesystem sinks,
-raw-body uploads, a Redis that goes away or loses replies, a full store, stuck sinks,
-shutdown mid-upload, bearer tokens on uploads, headless MCP flows and destination choice,
-and it writes JSON so two versions can be compared:
+raw-body uploads, a Redis that goes away or loses replies, a full store, a user who takes
+all they can get, stuck sinks, shutdown mid-upload, bearer tokens on uploads, headless MCP
+flows and destination choice, and it writes JSON so two versions can be compared:
 
 ```
 .venv/bin/python stress/run.py --src src --out after.json
@@ -86,9 +87,9 @@ one is reachable there, and says so in its result otherwise. `sqlite_migration` 
 
 `stress/browser.py` runs the upload page's script in Chromium, Firefox and WebKit, which
 the unit tests don't. It uses the page as a person would, through a cut connection, a proxy
-that gives up waiting and files the link refuses, and compares what the page says with the
-record. It runs once a day with the rest of the harness. WebKit is Safari's engine, not
-Safari itself.
+that gives up waiting, a limit already reached and files the link refuses, and compares what
+the page says with the record. It runs once a day with the rest of the harness. WebKit is
+Safari's engine, not Safari itself.
 
 ```
 uv run --extra dev --with playwright playwright install chromium firefox webkit

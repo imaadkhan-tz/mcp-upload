@@ -140,6 +140,8 @@ ERROR_STATUS: dict[str, int] = {
     "too_slow": 408,
     "upload_timeout": 408,
     "too_many_uploads": 503,
+    # 429 and not 503: this is about one user, and the server has room for the others.
+    "too_many_for_owner": 429,
     "missing_file": 400,
     "duplicate_file": 400,
     "invalid_media_type": 400,
@@ -164,6 +166,9 @@ ERROR_STATUS: dict[str, int] = {
     "insufficient_scope": 403,
     "forbidden": 403,
 }
+
+# Refusals that end by themselves once an upload does. The ticket is still good.
+_BUSY = ("too_many_uploads", "too_many_for_owner")
 
 # What tickets.new_id produces: "up_" and base64url characters. A bearer-only URL names
 # a record by this, and anything else is refused without a store lookup.
@@ -228,6 +233,7 @@ class UploadGateway:
         http: httpx.AsyncClient | None = None,
         queue_size: int = 4,
         max_in_flight: int | None = 100,
+        max_in_flight_per_owner: int | None = None,
         stall_timeout: timedelta | None = timedelta(seconds=30),
         stall_min_bytes: int = 64 * 1024,
         upload_timeout: timedelta | None = timedelta(hours=1),
@@ -256,6 +262,12 @@ class UploadGateway:
         only limit: a smaller hidden pool would queue uploads after their tickets were
         spent. ``None`` removes the cap and the pool limit together. If you pass your own
         ``http`` client, size its pool to at least ``max_in_flight``.
+
+        ``max_in_flight_per_owner`` caps how many of those may belong to one ``owner``, so
+        that one user can't take every slot. Beyond it a request gets 429 before its ticket
+        is touched. An upload with no owner counts for the principal that ``authenticate``
+        returned, and without that for nobody. The stores have a matching limit on unused
+        tickets, ``max_open_per_owner``.
 
         ``stall_timeout`` and ``stall_min_bytes`` refuse an upload that delivers fewer
         than ``stall_min_bytes`` within ``stall_timeout`` of waiting on the client.
@@ -304,6 +316,8 @@ class UploadGateway:
             raise ValueError("retention must be at least ttl, or records vanish while redeemable")
         if max_in_flight is not None and max_in_flight < 1:
             raise ValueError("max_in_flight must be at least 1, or None for no cap")
+        if max_in_flight_per_owner is not None and max_in_flight_per_owner < 1:
+            raise ValueError("max_in_flight_per_owner must be at least 1, or None for no cap")
         if queue_size < 1:
             raise ValueError("queue_size must be at least 1")
         if not ticket_in_url and authenticate is None:
@@ -326,6 +340,8 @@ class UploadGateway:
         self._queue_size = queue_size
         self._max_in_flight = max_in_flight
         self._in_flight = 0
+        self._max_per_owner = max_in_flight_per_owner
+        self._running: dict[str, int] = {}
         self._idle = asyncio.Event()
         self._idle.set()
         self._stall_timeout = None if stall_timeout is None else stall_timeout.total_seconds()
@@ -448,6 +464,12 @@ class UploadGateway:
             # An empty secret, not a hardcoded one, whatever bandit thinks.
             return Issued(record=record, secret="", upload_url=self._id_url(record.id))  # nosec B106
         return Issued(record=record, secret=secret, upload_url=self.upload_url(secret))
+
+    def _withdraw(self, issued: Issued) -> asyncio.Task[bool]:
+        """For adapters: start closing a ticket whose URL was never sent to anyone, so that
+        it doesn't count against its owner until it expires."""
+        end = Outcome(error="abandoned")
+        return self._record(issued.record.id, Status.FAILED, end, self._clock())
 
     async def resume(
         self,
@@ -774,6 +796,30 @@ class UploadGateway:
         except UnknownDestination:
             return self._error_response(request, record, "misconfigured")
 
+        owner = principal if record.owner is None else record.owner
+        if self._max_per_owner is None or owner is None:
+            return await self._redeem_and_forward(request, record, ticket_hash, dest, raw_file, now)
+        # As with the slot above, no await may come between the check and the count.
+        running = self._running.get(owner, 0)
+        if running >= self._max_per_owner:
+            return self._error_response(request, record, "too_many_for_owner")
+        self._running[owner] = running + 1
+        try:
+            return await self._redeem_and_forward(request, record, ticket_hash, dest, raw_file, now)
+        finally:
+            self._running[owner] -= 1
+            if not self._running[owner]:
+                del self._running[owner]
+
+    async def _redeem_and_forward(
+        self,
+        request: Request,
+        record: Record,
+        ticket_hash: str,
+        dest: Destination,
+        raw_file: tuple[str, str] | None,
+        now: datetime,
+    ) -> Response:
         # Step 3: the atomic flip. From here on the ticket is spent.
         redeemed = await self._store.redeem(ticket_hash, now)
         if isinstance(redeemed, RedeemError):
@@ -1106,7 +1152,7 @@ class UploadGateway:
         if details:
             body["details"] = details
         logger.warning("refused %s: %s", record.id if record else "-", code)
-        headers = {"Retry-After": "5"} if code == "too_many_uploads" else {}
+        headers = {"Retry-After": "5"} if code in _BUSY else {}
         challenge = challenge or _CHALLENGES.get(code)
         if challenge is not None:
             headers["WWW-Authenticate"] = challenge

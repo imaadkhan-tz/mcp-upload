@@ -138,7 +138,9 @@ class Record:
         return now >= self.expires_at
 
     def unusable(self, now: datetime) -> bool:
-        """True for a ticket that expired before anyone used it."""
+        """True for a ticket that expired, or was withdrawn, before anyone used it."""
+        if self.status is Status.FAILED:
+            return self.redeemed_at is None
         return self.status is Status.ISSUED and self.expired(now)
 
     def redeemed(self, now: datetime) -> Record:

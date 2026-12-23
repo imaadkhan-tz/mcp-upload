@@ -254,6 +254,27 @@ async def test_a_full_store_drops_expired_tickets_nobody_used(kind: str, tmp_pat
 
 
 @pytest.mark.parametrize("kind", ["memory", "sqlite"])
+async def test_a_full_store_drops_withdrawn_tickets_but_no_failed_upload(
+    kind: str, tmp_path: Path
+) -> None:
+    # Both read "failed". Only the upload has someone waiting to learn why.
+    store = _capped(kind, tmp_path, 2)
+    withdrawn, failed = make_record("withdrawn"), make_record("failed")
+    for record in (withdrawn, failed):
+        await store.put(record)
+    await store.finish(withdrawn.id, Status.FAILED, Outcome(error="abandoned"), NOW)
+    await store.redeem(failed.ticket_hash, NOW)
+    await store.finish(failed.id, Status.FAILED, Outcome(error="too_large"), NOW)
+
+    await store.put(make_record("fresh"))
+    assert await store.get(withdrawn.id) is None
+    kept = await store.get(failed.id)
+    assert kept is not None and kept.outcome == Outcome(error="too_large")
+    with pytest.raises(StoreFull):
+        await store.put(make_record("one-more"))
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
 async def test_an_expired_ticket_is_kept_while_there_is_room(kind: str, tmp_path: Path) -> None:
     store = _capped(kind, tmp_path, 3)
     unused = make_record("unused")

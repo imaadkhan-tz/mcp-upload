@@ -20,7 +20,7 @@ from .destinations import Destination, Registry, UnknownDestination
 from .gateway import ERROR_STATUS, ClaimRefused, Issued, UploadError, UploadGateway
 from .resolve import FileReferenceError, resolve_file
 from .sinks import IncomingFile, Sink, UploadAborted
-from .store import MemoryStore, SqliteStore, Store, StoreFull
+from .store import MemoryStore, OwnerFull, SqliteStore, Store, StoreFull
 from .tickets import (
     ANY_OWNER,
     AnyOwner,
@@ -59,6 +59,7 @@ __all__ = [
     "Issued",
     "MemoryStore",
     "Outcome",
+    "OwnerFull",
     "Record",
     "RedeemError",
     "Registry",

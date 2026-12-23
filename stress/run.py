@@ -2793,6 +2793,96 @@ async def expired_tickets_fill_store(src: str) -> dict[str, Any]:
 
 
 @scenario
+async def greedy_user(src: str) -> dict[str, Any]:
+    """One user against 20 others, on each store. First the greedy one asks for 400 tickets
+    at once in a store that holds 300, through two gateway processes unless the store is in
+    memory. Then, on a fresh gateway that runs 24 uploads at once, it sends as many slow
+    uploads as it can get tickets for. What is left for the others each time?"""
+    limits = {"max_in_flight": 24, "max_in_flight_per_owner": 4, "max_open_per_owner": 10}
+    prefix = redis_prefix("greedy")
+    folder = tempfile.mkdtemp()
+
+    def options(store: str, part: str) -> dict[str, Any]:
+        if store == "redis":
+            return {**redis_args(f"{prefix}:{part}"), **limits}
+        db = os.path.join(folder, f"{part}.db") if store == "sqlite" else None
+        return {"store": store, "db": db, "max_records": 300, **limits}
+
+    async def slow() -> AsyncIterator[bytes]:  # but fast enough that nothing cuts it off
+        yield part_head()
+        for _ in range(8):
+            yield b"x" * 32 * 1024
+            await asyncio.sleep(0.5)
+        yield TAIL
+
+    async def ask_all(stacks: list[Stack], owners: list[str]) -> list[dict[str, Any]]:
+        gate = asyncio.Semaphore(64)
+
+        async def ask(i: int, owner: str) -> dict[str, Any]:
+            async with gate:
+                return await issue_rc(stacks[i % len(stacks)], owner=owner)
+
+        return list(await asyncio.gather(*(ask(i, owner) for i, owner in enumerate(owners))))
+
+    others = [f"user{i}" for i in range(20)]
+
+    async def tickets(store: str) -> dict[str, Any]:
+        a = start(src, **options(store, "tickets"))
+        stacks = [a] if store == "memory" else [a, replica(src, a, **options(store, "tickets"))]
+        greedy = await ask_all(stacks, ["greedy"] * 400)
+        honest = await ask_all(stacks, others)
+        for extra in stacks[1:]:
+            stop(extra)
+        return finish(
+            a,
+            {
+                "greedy_given": sum("path" in t for t in greedy),
+                "greedy_refused": dict(Counter(t["refused"] for t in greedy if "path" not in t)),
+                "others_given": sum("path" in t for t in honest),
+            },
+        )
+
+    async def uploads(store: str) -> dict[str, Any]:
+        stack = start(src, **options(store, "uploads"))
+        honest = await ask_all([stack], others)
+        greedy = [t for t in await ask_all([stack], ["greedy"] * 40) if "path" in t]
+        attack = [asyncio.create_task(send_rc(stack, t, slow)) for t in greedy]
+        await asyncio.sleep(1)
+        replies = await asyncio.gather(
+            *(send_rc(stack, t, file_body(65536, seed=i)[0]) for i, t in enumerate(honest))
+        )
+        attacked = await asyncio.gather(*attack)
+        # A refusal must leave the ticket usable, and an upload that ended must free its slot.
+        left = [t for t, r in zip(greedy, attacked, strict=True) if r.status in (429, 503)]
+        again = [await send_rc(stack, t, file_body(4096)[0]) for t in left]
+        return finish(
+            stack,
+            {
+                "greedy": outcomes(attacked),
+                "others": outcomes(list(replies)),
+                "greedy_refused_then_retried": outcomes(again),
+                "greedy_asks_again": "path" in (await ask_all([stack], ["greedy"]))[0],
+            },
+        )
+
+    result: dict[str, Any] = {}
+    stores = ["memory", "sqlite"]
+    if redis_reachable():
+        stores.append("redis")
+    else:
+        result["redis"] = {"skipped": f"nothing listens at {REDIS_URL}"}
+    try:
+        parts = [f(store) for store in stores for f in (tickets, uploads)]
+        done = await asyncio.gather(*parts)
+    finally:
+        if "redis" in stores:
+            redis_cleanup(prefix)
+    for i, store in enumerate(stores):
+        result[store] = {"tickets": done[2 * i], "uploads": done[2 * i + 1]}
+    return result
+
+
+@scenario
 async def stuck_sink(src: str) -> dict[str, Any]:
     """Four 8 MiB uploads fill the cap of 4 and their sink hangs after one chunk. The
     destination's timeout is 2 s and upload_timeout 20 s. How long until someone else can

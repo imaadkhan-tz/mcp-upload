@@ -197,6 +197,59 @@ shape SEP-2631 suggests:
 }
 ```
 
+### Limits for each user
+
+`max_in_flight` and `max_records` are shared by everyone, so without a limit of its own one
+user can take all of it. Two settings prevent that. Both are off until you set them:
+
+```python
+store = RedisStore(client, max_open_per_owner=20)  # or MemoryStore, SqliteStore
+gateway = UploadGateway(
+    base_url="https://mcp.example.com",
+    registry=registry,
+    store=store,
+    max_in_flight_per_owner=5,
+)
+```
+
+- **`max_open_per_owner`** is how many links a user can hold that are neither used nor
+  expired. Asking for another raises `OwnerFull`. A link the user declined or ignored counts
+  until it expires, 15 minutes by default, so leave some room. The limit covers every process
+  that shares the store, so set it in each.
+- **`max_in_flight_per_owner`** is how many uploads a user can have running at once in one
+  process. Another gets 429 `too_many_for_owner`. Its link still works, so it can be sent
+  again once one has finished.
+
+**They need an `owner`.** A link issued without one isn't counted, except that with
+`authenticate` a running upload counts for the user the token names. If several people share
+one `owner`, such as a service account, they share its limits too.
+
+With the files extension, one call needs a link for each file, so a limit below `max_files`
+refuses larger calls every time. Twice `max_files` is a good minimum.
+
+`OwnerFull` is a `StoreFull`, so code that handles a full store handles it too. Its text is
+written for the user, but the official SDK hides an unexpected exception's text, so raise it
+as a `ToolError`. That goes for `ask_for_upload` as well:
+
+```python
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp_upload import OwnerFull
+
+
+@mcp.tool()
+async def request_upload() -> AwaitingUpload:
+    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes. The
+    user can open it in a browser and choose the file there."""
+    try:
+        issued = await gateway.issue("reports", owner=current_user())
+    except OwnerFull as exc:
+        raise ToolError(str(exc)) from exc
+    return gateway.describe(issued)
+```
+
+A user can still fill a store over time, because a finished upload is kept until `retention`
+has passed. For a limit on uploads per hour or day, use your proxy or your own code.
+
 ### Asking through the client
 
 Since protocol 2026-07-28 a server cannot open a request to the client in the middle
@@ -710,6 +763,7 @@ Errors follow the proposal:
 | -32602 | A negative size, or a malformed type | `{"reason": "invalidSize"}`, `{"reason": "invalidMimeType"}` |
 | -32602 | A destination the server does not offer | `{"reason": "destinationNotAllowed", "allowed": ["reports", "archive"]}` |
 | -32603 | The ticket store is full | `{"reason": "storeFull"}` |
+| -32603 | The user holds too many unused links | `{"reason": "ownerFull"}` |
 | -32603 | A bearer-only gateway and no owner for the request | `{"reason": "ownerRequired"}` |
 
 ### Letting the client choose a destination

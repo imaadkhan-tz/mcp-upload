@@ -21,6 +21,7 @@ gets here. What this module puts inside is only which ticket belongs to which fi
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -42,7 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 from ..destinations import Destination
 from ..gateway import ClaimRefused, Issued, UploadGateway
 from ..multipart import raw_body_allowed, sanitize_filename, split_media_type
-from ..store import StoreFull
+from ..store import OwnerFull, StoreFull
 from ..tickets import ClaimError, Constraints, b64url, hash_secret, sha256_hex
 from ..types import FILES_EXTENSION_ID
 
@@ -368,29 +369,54 @@ class FilesFlow:
     async def _request(
         self, destination: str, files: list[FileInput], *, owner: str | None, caller: str | None
     ) -> InputRequiredResult:
-        uploads = []
-        state = []
-        for file in files:
-            try:
-                issued = await self._gateway.issue(
-                    destination,
-                    caller=caller,
-                    owner=owner,
-                    ttl=self._ttl,
-                    accept=(file.mime_type.split(";", 1)[0].strip().lower(),),
-                    expected_size=file.size,
-                    expected_digest=None if file.digest is None else file.digest.value,
+        tickets: list[Issued] = []
+        try:
+            for file in files:
+                tickets.append(
+                    await self._gateway.issue(
+                        destination,
+                        caller=caller,
+                        owner=owner,
+                        ttl=self._ttl,
+                        accept=(file.mime_type.split(";", 1)[0].strip().lower(),),
+                        expected_size=file.size,
+                        expected_digest=None if file.digest is None else file.digest.value,
+                    )
                 )
-            except StoreFull:
-                logger.warning("refused a file for %s: the ticket store is full", destination)
-                raise self.tool_error(
-                    "Too many uploads are pending, so this server can't take a file now."
-                ) from None
-            uploads.append(self._target(issued, file))
-            state.append([file.id, issued.record.id])
+        except BaseException as exc:
+            # The client will never see these, and open they'd count against the owner until
+            # they expire. The gateway's own tasks close them, even if this call is cancelled.
+            closing = [self._gateway._withdraw(ticket) for ticket in tickets]
+            if not isinstance(exc, StoreFull):
+                raise
+            if closing:  # or the same user asking again at once could be refused
+                await asyncio.wait(closing)
+            raise self._full(exc, destination, len(files), bool(tickets)) from None
+        uploads = [self._target(issued, file) for issued, file in zip(tickets, files, strict=True)]
+        state = [[file.id, issued.record.id] for issued, file in zip(tickets, files, strict=True)]
         return InputRequiredResult(
             request_state=_STATE_PREFIX + json.dumps(state, separators=(",", ":")),
             _meta={FILES_EXTENSION_ID: {"uploads": uploads}},
+        )
+
+    def _full(self, exc: StoreFull, destination: str, count: int, partway: bool) -> Exception:
+        """The tool error for a call that couldn't get a ticket for each of its files."""
+        if not isinstance(exc, OwnerFull):
+            logger.warning("refused a file for %s: the ticket store is full", destination)
+            return self.tool_error(
+                "Too many uploads are pending, so this server can't take a file now."
+            )
+        logger.warning(
+            "refused a file for %s: its owner is at the limit of %d unused tickets",
+            destination,
+            exc.limit,
+        )
+        if not partway:
+            return self.tool_error(str(exc))
+        return self.tool_error(
+            f"This call has {count} files and each needs an upload link, but a user can hold only"
+            f" {exc.limit} unused links at a time. Send fewer files, or wait until older links"
+            " expire."
         )
 
     def _target(self, issued: Issued, file: FileInput) -> dict[str, Any]:
