@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-22)
+
+Support for the official MCP files extension, and a security fix that affects every
+gateway. Nothing in the public API is removed or renamed.
 
 - **Security fix: a very long filename could freeze the server.** Normalizing a filename
   takes time quadratic in a run of combining marks, and nothing bounded its length.
@@ -12,11 +15,11 @@
   supports it lets the user attach a file to a tool call and sends the bytes itself.
   `file_argument(destination)` marks the argument, `FilesExtension.receive` answers the
   first call with upload targets on the gateway and gives the tool its files on the
-  second, and `FilesExtension.downloads` offers files at your own URLs. The extension is
-  a draft. Over real sockets, 130 of 130 flows passed on each framework, with PUT and
+  second. `FilesExtension.downloads` offers files at your own URLs, and
+  `require_downloads` refuses a client that can't take them. The extension is a draft. Over real sockets, 130 of 130 flows passed on each framework, with PUT and
   with form targets, and every commit at the backend matched the bytes sent.
 - Not included: serving downloads from the gateway, and file data inside a call.
-- The upload page, `ask_for_upload` and `files/authorizeUpload` are unchanged. SEP-2631,
+- The upload page, `ask_for_upload` and `files/authorizeUpload` still work. SEP-2631,
   which `files/authorizeUpload` comes from, closed in October 2026 in favor of the
   extension.
 - `UploadGateway` gains the read-only properties `raw_uploads` and `retention`.
