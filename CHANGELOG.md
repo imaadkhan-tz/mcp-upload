@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.3.0 (unreleased)
+
+Reliability fixes for when the store, a sink or the server itself fails mid-upload, and a
+security fix for servers that pass `owner=None`. Figures are from the stress harness, on
+1.2.1 and on this version.
+
+- **Security fix: `owner=None` skipped the owner check.** `current_principal()` returns
+  `None` for a call without a token. Passed on to `status`, `claim`, `resume` or
+  `resolve_file`, that meant "check nothing", so a caller with no identity could read and
+  claim any file whose record id it knew. Such a caller claimed 50 of 50 files that
+  belonged to someone else on 1.2.1, and none now. `None` now sees only records issued
+  without an owner. Leaving `owner` out still checks nothing, and the new `ANY_OWNER` says
+  so explicitly.
+- **Fixed: an upload's outcome was lost when the store failed as it ended.** The backend
+  had the file, the uploader got a bare 500, `on_complete` never ran and the record stayed
+  `redeemed`. The gateway now keeps trying for 15 seconds. With Redis gone for 5 s as 50
+  uploads ended, 1.2.1 recorded none of them and this version all 50. If the store stays
+  down, the answer is the new error `not_recorded` (500), and `on_complete` gets the
+  record so you can find the file.
+- **Fixed: a lost Redis reply could refuse the only uploader or claimer.** redis-py sends
+  a command again when the connection drops before the reply, and the second run found the
+  ticket used. With one script reply in ten lost, 36 of 200 callers were refused on 1.2.1,
+  none now. The pool shown in [the guide](guide/ticket.md) had no retries of its own, so it
+  now sets them.
+- **Fixed: expired tickets nobody used filled the store for 24 hours.** A full store now
+  drops them to make room.
+- **Fixed: a sink that hung mid-upload kept its slot until `upload_timeout`**, an hour by
+  default. `Destination.timeout` now also bounds the time a sink takes over one chunk.
+  Waiting for the client isn't counted.
+- **Fixed: uploads cut off by a shutdown stayed `redeemed`.** When the
+  server cancels them they are recorded as `abandoned` at once. Call `gateway.aclose()` before closing the store.
+- **Fixed: the filesystem sink failed on filenames of about 240 bytes or more**, because it
+  adds the record id. The filename's part is now cut to fit.
+- **Fixed: `bearer_authenticator(resource=...)` needed pydantic, which wasn't declared.**
+  It is a dependency now. Both frameworks already install it.
+- Corrected in the docs: what an expired ticket costs, how soon a crashed upload is
+  reported, when records are swept, and that a filename template needs `{id}`.
+
+Check these when upgrading:
+
+- If you pass `owner=None` to mean "anyone", leave it out or pass `ANY_OWNER`.
+- If your sink can spend more than 60 seconds on one chunk, raise the destination's
+  `timeout`.
+- If you wrote your own store, `finish` must change only a record that is `issued` or
+  `redeemed`, and return any other as it stands. The gateway now calls it again after an
+  error.
+
 ## 1.2.1 (2026-12-22)
 
 Documentation only. The code is the same as 1.2.0.
