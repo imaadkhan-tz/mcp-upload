@@ -342,6 +342,16 @@ class UploadGateway:
         """False when the bearer token is the only credential and URLs carry none."""
         return self._ticket_in_url
 
+    @property
+    def raw_uploads(self) -> bool:
+        """True when an upload may be a raw body as well as a form."""
+        return self._raw_uploads
+
+    @property
+    def retention(self) -> timedelta:
+        """How long a record is kept after its ticket was issued."""
+        return self._retention
+
     async def issue(
         self,
         destination: str,
@@ -629,7 +639,9 @@ class UploadGateway:
         # policy still refuses every other script, inline or external.
         nonce = secrets.token_urlsafe(18)
         body = page.form(
-            action=request.url.path,
+            # The public path. Behind a proxy that strips a prefix, the path this app
+            # sees is not the one the browser has to post to.
+            action=urlsplit(self.upload_url(secret)).path,
             field_name=self._field,
             accept=record.constraints.accept,
             max_size=record.constraints.max_size,
@@ -1375,7 +1387,9 @@ def _upstream(
     media_type: str,
     stream: _Stream,
 ) -> tuple[dict[str, str], AsyncIterator[bytes]]:
-    headers = dict(dest.headers)
+    # The file decides the Content-Type. One the author set would otherwise go out as a
+    # second header whenever it is spelled in another case.
+    headers = {k: v for k, v in dest.headers.items() if k.lower() != "content-type"}
     if dest.encoding == "multipart":
         boundary = "mcpupload" + secrets.token_hex(16)
         headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"

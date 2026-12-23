@@ -3,8 +3,9 @@
 MCP tool arguments are JSON, and by default the model generates every value in them
 token by token. That makes inline file transfer impractical: a 126 KB image costs
 roughly 120,000 output tokens as base64, and the reference Python SDK rejects request
-bodies over 4 MiB before it even parses them. The protocol has no file input type and
-no way to ask a host to attach a file itself.
+bodies over 4 MiB before it even parses them. The core protocol has no file input type.
+The official files extension adds one for clients that support it, and
+``mcp_upload.adapters.mcp_files`` and ``fastmcp_files`` serve it from the same gateway.
 
 This package gives a server a working upload path without changing the protocol.
 A tool issues a ticket, which is a random single-use string naming a short-lived

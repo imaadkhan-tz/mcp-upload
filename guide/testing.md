@@ -108,9 +108,21 @@ A real server would use the authenticated user from the access token.
 It imports the installed library, so run it with the interpreter of the environment
 you want to test. It exits 1 when a flow fails.
 
+### Files extension flows
+
+`stress/files_flow.py` does the same for the official files extension. It plays the
+client in plain JSON-RPC and HTTP: `good`, `several` files in one call, a `race` of eight
+second calls, `altered` bytes, `missing` bytes, `changed` arguments, and a client that
+left the extension `undeclared`. `--form` makes the targets form posts instead of PUTs.
+
+```
+.venv/bin/python stress/files_flow.py
+.venv-fastmcp/bin/python stress/files_flow.py --framework fastmcp --form
+```
+
 ### Checking invariants
 
-`stress/check.py` reads what the other three produce and exits 1 with one line per
+`stress/check.py` reads what the other four produce and exits 1 with one line per
 broken invariant. It checks only invariants that hold on any machine: bytes, counts of
 winners, refusals and leftovers. Throughput, latency and memory figures vary with the
 runner and are never compared.
@@ -119,7 +131,8 @@ runner and are never compared.
 .venv/bin/python stress/check.py after.json --require header_bomb,claim_race
 .venv/bin/python stress/fuzz.py --src src > fuzz.txt
 .venv/bin/python stress/sep_flow.py > sep_flow.json
-.venv/bin/python stress/check.py --fuzz fuzz.txt --sep-flow sep_flow.json
+.venv/bin/python stress/files_flow.py > files_flow.json
+.venv/bin/python stress/check.py --fuzz fuzz.txt --sep-flow sep_flow.json --files-flow files_flow.json
 ```
 
 A scenario, or a part of one, that reports `{"supported": false}` is skipped, unless it
@@ -130,7 +143,7 @@ is named in `--require`: a required scenario must be present and supported.
 [`.github/workflows/stress.yml`](https://github.com/imaad786/mcp-upload/blob/main/.github/workflows/stress.yml)
 runs once a day and on demand. It installs from the lockfile, starts a real Redis 8 as
 a service, and runs the scenarios named in its `SCENARIOS` variable, the multipart fuzz
-with 3,000 bodies and the SEP-2631 flows. `stress/check.py` fails the job on any broken
+with 3,000 bodies, the SEP-2631 flows and the files extension flows. `stress/check.py` fails the job on any broken
 invariant, and the results are kept as a workflow artifact for 30 days.
 
 The nightly list leaves out the throughput scenarios and `slowloris`, which measure
