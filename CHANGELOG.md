@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1 (2026-12-22)
+
+Documentation only. The code is the same as 1.2.0.
+
+- The README is about a third of its old length, with one example and a simpler diagram.
+  What it no longer covers is in
+  [guide/](https://github.com/imaad786/mcp-upload/tree/main/guide).
+- New: [Settings](https://github.com/imaad786/mcp-upload/blob/main/guide/settings.md), a page with every option and its default.
+
 ## 1.2.0 (2026-12-22)
 
 Support for the official MCP files extension, and a security fix that affects every

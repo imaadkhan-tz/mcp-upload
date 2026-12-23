@@ -74,6 +74,10 @@ Files can also go to
 instead of a URL. `MemoryStore` is for a single process. With more than one, use
 [`SqliteStore` or `RedisStore`](https://github.com/imaad786/mcp-upload/blob/main/guide/ticket.md#the-stores).
 
+Most settings have a default you can change, such as how long a link lasts or how many
+uploads can run at once. [Settings](https://github.com/imaad786/mcp-upload/blob/main/guide/settings.md)
+lists them all.
+
 Anyone who opens the link in a browser gets this page:
 
 ![The upload page](https://raw.githubusercontent.com/imaad786/mcp-upload/main/assets/upload-page.gif)
@@ -122,6 +126,7 @@ The full list is in
 
 - [Why it exists](https://github.com/imaad786/mcp-upload/blob/main/guide/why.md): the problem, and the alternatives compared
 - [Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md): every way to ask for a file, with examples
+- [Settings](https://github.com/imaad786/mcp-upload/blob/main/guide/settings.md): every option and its default
 - [Where the bytes go](https://github.com/imaad786/mcp-upload/blob/main/guide/destinations.md): backends, functions and folders
 - [The ticket and the endpoint](https://github.com/imaad786/mcp-upload/blob/main/guide/ticket.md): stores, refusals and error codes
 - [Deploying it](https://github.com/imaad786/mcp-upload/blob/main/guide/deploying.md): TLS, limits, logs and replicas
@@ -137,8 +142,8 @@ what is covered.
 
 ## Credits
 
-The design comes from production systems I built and ran, in C# on ASP.NET Core, and
-rebuilt here in Python. The code, the tests, this README and the guide were written
+The design comes from systems I built and ran, in C# on ASP.NET Core, and rebuilt here
+in Python. The code, the tests, this README and the guide were written
 with AI assistance (Claude Code) under my direction and review.
 
 The first wire shapes followed
