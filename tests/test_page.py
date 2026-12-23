@@ -13,8 +13,9 @@ from pathlib import Path
 
 import httpx
 import pytest
+from starlette.applications import Starlette
 
-from mcp_upload import UploadGateway, page
+from mcp_upload import Destination, MemoryStore, Registry, UploadGateway, page
 from tests.conftest import multipart
 
 
@@ -115,3 +116,19 @@ def test_script_is_valid_javascript(tmp_path: Path) -> None:
     target.write_text(page._SCRIPT)
     result = subprocess.run(["node", "--check", str(target)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+async def test_form_posts_to_the_public_path_behind_a_path_prefix() -> None:
+    # A proxy serves the app under /tools and strips it, so the path the app sees is
+    # not the one the browser has to post to.
+    gateway = UploadGateway(
+        base_url="https://mcp.example.com/tools",
+        registry=Registry(Destination(name="files", url="http://backend.test/{id}")),
+        store=MemoryStore(),
+    )
+    issued = await gateway.issue("files")
+    app = Starlette(routes=gateway.routes())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as inside:
+        html = (await inside.get(f"http://app.internal/upload/{issued.secret}")).text
+    assert f'action="/tools/upload/{issued.secret}"' in html
+    await gateway.aclose()

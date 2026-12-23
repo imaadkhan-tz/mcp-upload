@@ -33,7 +33,7 @@ class Upstream:
         body = await request.aread()
         self.requests.append(request)
         self.bodies.append(body)
-        return httpx.Response(self.status_code, json={"ok": True})
+        return httpx.Response(self.status_code, json={"detail": "backend internals"})
 
 
 @pytest.fixture

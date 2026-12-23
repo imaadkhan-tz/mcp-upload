@@ -11,8 +11,10 @@ import base64
 import hashlib
 import inspect
 import logging
+import unicodedata
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -562,6 +564,24 @@ async def test_ticket_for_one_destination_streams_only_there(
     assert str(upstream.requests[0].url).startswith("http://backend.test/images/")
 
 
+def test_a_very_long_filename_is_cut_before_it_is_normalized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Normalizing takes time quadratic in a run of combining marks: two seconds for a name
+    # of 100,000, with the event loop held. The bound is what is tested, not the time.
+    seen: list[int] = []
+    normalize = unicodedata.normalize
+
+    def measured(form: Any, text: str) -> str:
+        seen.append(len(text))
+        return normalize(form, text)
+
+    monkeypatch.setattr("mcp_upload.multipart.unicodedata.normalize", measured)
+    name = sanitize_filename("dir/a" + "\u0301\u0316" * 5000 + ".pdf")
+    assert max(seen) <= 4096
+    assert name.endswith(".pdf") and len(name.encode()) <= 255
+
+
 # ----- backend failures -----------------------------------------------------------------
 
 
@@ -577,7 +597,7 @@ async def test_backend_rejection_is_mapped_not_echoed(
         "error": "upstream_rejected",
         "id": issued.record.id,
     }
-    assert "ok" not in response.text
+    assert "backend internals" not in response.text
     record = await gateway.status(issued.record.id)
     assert record["status"] == "failed"
     assert record["error"] == "upstream_rejected"
@@ -802,3 +822,29 @@ async def test_on_complete_and_telemetry_cover_sinks_and_raw_uploads(upstream: U
         ("kept", "completed", 11),
     ]
     assert telemetry.refusals == ["too_large"]
+
+
+@pytest.mark.parametrize("encoding", ["raw", "multipart"])
+@pytest.mark.parametrize("spelling", ["content-type", "CONTENT-TYPE"])
+async def test_backend_gets_one_content_type_however_the_author_spelled_theirs(
+    upstream: Upstream, encoding: Literal["raw", "multipart"], spelling: str
+) -> None:
+    destination = Destination(
+        name="files",
+        url="http://backend.test/files/{id}",
+        headers={spelling: "application/x-author", "X-Key": "k"},
+        encoding=encoding,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream.handler)) as http:
+        gateway = UploadGateway(
+            base_url=BASE_URL, registry=Registry(destination), store=MemoryStore(), http=http
+        )
+        issued = await gateway.issue("files")
+        app = Starlette(routes=gateway.routes())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+            files = {"file": ("a.txt", b"hello", "text/plain")}
+            assert (await client.post(issued.upload_url, files=files)).status_code == 200
+    sent = upstream.requests[0].headers
+    expected = "text/plain" if encoding == "raw" else "multipart/form-data"
+    assert [v.split(";")[0] for v in sent.get_list("content-type")] == [expected]
+    assert sent["x-key"] == "k"

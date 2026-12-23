@@ -28,7 +28,8 @@ Four things the library cannot do for you.
 - **Logs.** The library logs through the `mcp_upload` logger: record ids, destination
   names and outcome codes, never the ticket or the upload URL. Your access logs will
   hold the ticket URL, so scrub the path or accept that a leaked log yields tickets
-  that expire in fifteen minutes and work once.
+  that work once and expire, in fifteen minutes by default and in two thirds of
+  `state_ttl` for the files extension.
 
 ## Bearer tokens on uploads
 

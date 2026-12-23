@@ -18,8 +18,9 @@ widens the blast radius when it leaks.
 
 The ticket is in the URL path, because a browser form needs it there. URLs land in
 access logs and browser history. The page sends `Referrer-Policy: no-referrer`. Scrub
-the path from your access logs, or accept that a leaked log yields tickets that
-expire in fifteen minutes and work once.
+the path from your access logs, or accept that a leaked log yields tickets that work
+once and expire, in fifteen minutes by default. A ticket issued for the files extension
+lasts two thirds of its `state_ttl`.
 
 Redemption flips a status field instead of deleting the record. Deleting is just as
 atomic, and it is what the obvious Redis `GETDEL` gives you, but it destroys the only
