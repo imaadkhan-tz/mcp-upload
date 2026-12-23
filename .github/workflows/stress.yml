@@ -40,7 +40,7 @@ jobs:
     steps:
       # Pinned to commits like ci.yml; Dependabot proposes bumps.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
       - name: Install from the lockfile
@@ -70,6 +70,19 @@ jobs:
           # sep_flow.py exits 1 when a flow fails; check.py reports which one.
           uv run --no-sync python stress/sep_flow.py > stress-results/sep_flow.json || true
           uv run --no-sync python stress/check.py --sep-flow stress-results/sep_flow.json
+      - name: Files extension flows
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -n 10240
+          mkdir -p stress-results
+          # Both kinds of target run before either is judged.
+          uv run --no-sync python stress/files_flow.py > stress-results/files_put.json || true
+          uv run --no-sync python stress/files_flow.py --form > stress-results/files_form.json || true
+          failed=0
+          for kind in put form; do
+            uv run --no-sync python stress/check.py --files-flow "stress-results/files_$kind.json" || failed=1
+          done
+          exit $failed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
