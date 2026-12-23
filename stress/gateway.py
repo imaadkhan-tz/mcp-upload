@@ -157,10 +157,15 @@ def build(args: argparse.Namespace) -> Starlette:
             timeout=args.dest_timeout,
         ),
     )
-    redis_options: dict[str, bool] = {}
+    # Left out on a version that doesn't know it, so the same scenario runs on both.
+    owner_cap: dict[str, Any] = {}
+    knows_owner_cap = "max_open_per_owner" in inspect.signature(MemoryStore.__init__).parameters
+    if args.max_open_per_owner is not None and knows_owner_cap:
+        owner_cap = {"max_open_per_owner": args.max_open_per_owner}
+    redis_options: dict[str, Any] = {}
     if args.store == "sqlite":
         path = args.db or os.path.join(tempfile.mkdtemp(), "tickets.db")
-        store: Any = SqliteStore(path, max_records=args.max_records or 100_000)
+        store: Any = SqliteStore(path, max_records=args.max_records or 100_000, **owner_cap)
     elif args.store == "redis":
         from redis.asyncio import BlockingConnectionPool, Redis
 
@@ -195,9 +200,9 @@ def build(args: argparse.Namespace) -> Starlette:
         for name in ("server_clock", "legacy_layout"):
             if getattr(args, name) and name in store_params:
                 redis_options[name] = True
-        store = RedisStore(client, prefix=args.prefix, **redis_options)
+        store = RedisStore(client, prefix=args.prefix, **redis_options, **owner_cap)
     else:
-        store = MemoryStore(max_records=args.max_records or 1_000_000)
+        store = MemoryStore(max_records=args.max_records or 1_000_000, **owner_cap)
     hooks: Counter[str] = Counter()
 
     async def on_complete(record: Any) -> None:
@@ -212,6 +217,8 @@ def build(args: argparse.Namespace) -> Starlette:
     }
     if args.max_in_flight is not None:
         options["max_in_flight"] = args.max_in_flight
+    if args.max_in_flight_per_owner is not None:
+        options["max_in_flight_per_owner"] = args.max_in_flight_per_owner
     if args.upload_timeout is not None:
         options["upload_timeout"] = timedelta(seconds=args.upload_timeout)
     if args.hook:
@@ -268,7 +275,7 @@ def build(args: argparse.Namespace) -> Starlette:
         except (ValueError, LookupError) as exc:
             return JSONResponse({"refused": type(exc).__name__, "detail": str(exc)}, 400)
         except mcp_upload.StoreFull as exc:
-            return JSONResponse({"refused": "StoreFull", "detail": str(exc)}, 503)
+            return JSONResponse({"refused": type(exc).__name__, "detail": str(exc)}, 503)
         record = issued.record
         return JSONResponse(
             {
@@ -348,6 +355,8 @@ def main() -> None:
     parser.add_argument("--store", choices=["memory", "sqlite", "redis"], default="memory")
     parser.add_argument("--max-size", type=int, default=None)
     parser.add_argument("--max-in-flight", type=int, default=None)
+    parser.add_argument("--max-in-flight-per-owner", type=int, default=None)
+    parser.add_argument("--max-open-per-owner", type=int, default=None, help="on the store")
     parser.add_argument("--dest-timeout", type=float, default=60.0)
     parser.add_argument("--db", default=None, help="SqliteStore file, kept across restarts")
     parser.add_argument("--upload-timeout", type=float, default=None)

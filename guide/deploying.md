@@ -19,12 +19,14 @@ What the library cannot do for you.
   ones by `upload_timeout`. Per-client rate limiting and a request size ceiling still
   belong at your reverse proxy. The cap is shared by everyone: a client that sends just
   over `stall_min_bytes` in every `stall_timeout` (about 2.2 kB/s with the defaults) keeps
-  its slot until `upload_timeout`, so limit how many uploads one user can run.
+  its slot until `upload_timeout`. On a server with more than one user, set
+  `max_in_flight_per_owner`, see [Limits for each user](usage.md#limits-for-each-user).
 - **Records.** `MemoryStore` and `SqliteStore` cap the number of records they hold
-  (`max_records`). When full they delete records older than `retention`, then expired
-  tickets nobody used, and refuse new tickets if that frees nothing. A record of an upload
-  stays until `retention` has passed. One user can still fill a store with uploads, or with
-  tickets that haven't expired, so limit how many a user can ask for.
+  (`max_records`). When full they delete records older than `retention`, then unused tickets
+  that expired or were withdrawn, and refuse new tickets if that frees nothing. A record of
+  an upload stays until `retention` has passed. `max_open_per_owner` keeps one user from
+  filling the store with unused tickets. One can still fill it with finished uploads, so
+  limit how many a user can make in that time.
   `RedisStore` has no cap: each key expires after `retention`, and `maxmemory` on the
   server is the ceiling.
 - **Destinations.** A destination is an address inside your network, or a function

@@ -349,7 +349,7 @@ def all_flows_passed(
 
 
 def only_outcome(
-    name: str, key: str, want: dict[str, int]
+    name: str, key: str, want: dict[str, int] | int
 ) -> Callable[[dict[str, Any], Problems], None]:
     def check(r: dict[str, Any], out: Problems) -> None:
         if r.get(key) != want:
@@ -364,6 +364,20 @@ def expired_tickets_fill_store(r: dict[str, Any], out: Problems) -> None:
         only_outcome(name, "upload_outcomes", {"completed": 50})(part, out)
         if part.get("refused_while_the_tickets_were_live") != "StoreFull":
             out.append(f"{name}: the store was never full, so this proved nothing")
+
+
+def greedy_user(r: dict[str, Any], out: Problems) -> None:
+    for store in ("memory", "sqlite", "redis"):
+        part, name = r.get(store) or {}, f"greedy_user.{store}"
+        if store == "redis" and "skipped" in part:
+            continue
+        tickets, uploads = part.get("tickets") or {}, part.get("uploads") or {}
+        only_outcome(name, "greedy_given", 10)(tickets, out)
+        only_outcome(name, "others_given", 20)(tickets, out)
+        only_outcome(name, "greedy", {"completed": 4, "too_many_for_owner": 6})(uploads, out)
+        only_outcome(name, "others", {"completed": 20})(uploads, out)
+        only_outcome(name, "greedy_refused_then_retried", {"completed": 6})(uploads, out)
+        only_outcome(name, "greedy_asks_again", True)(uploads, out)
 
 
 def redis_outage(r: dict[str, Any], out: Problems) -> None:
@@ -413,6 +427,7 @@ SPECIFIC: dict[str, Callable[[dict[str, Any], Problems], None]] = {
     "redis_outage": redis_outage,
     "redis_lost_replies": redis_lost_replies,
     "expired_tickets_fill_store": expired_tickets_fill_store,
+    "greedy_user": greedy_user,
     "stuck_sink": stuck_sink,
     "shutdown_mid_upload": shutdown_mid_upload,
     "long_filenames": only_outcome("long_filenames", "upload_outcomes", {"completed": 20}),

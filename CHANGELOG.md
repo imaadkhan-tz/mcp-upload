@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.5.0 (2026-12-23)
+
+[Limits for each user](guide/usage.md#limits-for-each-user), so one can't use up what
+everybody shares. Both are off until you set them, and both need an `owner`.
+
+- **Added: `max_open_per_owner`** on all three stores. It limits the links a user can hold
+  unused, across every process that shares the store. Another raises `OwnerFull`, which is a
+  `StoreFull`.
+- **Added: `max_in_flight_per_owner`** on the gateway. It limits the uploads a user can have
+  running. Another gets 429 `too_many_for_owner`, and its link still works.
+- `files/authorizeUpload` answers a user over the limit with `{"reason": "ownerFull"}`.
+- **Fixed: a call that asked for several files and failed partway** left the links it had
+  already made open until they expired. They are now closed, and a full store reuses their
+  places.
+- A refused `files/authorizeUpload` request is now logged when the store is full.
+
+Live, one user asked for 400 tickets at once and sent slow uploads, against 20 others:
+
+| | 1.4.1 | 1.5.0, with limits of 10 and 4 |
+|---|---|---|
+| Others given a ticket, when the store holds 300 | 0 of 20 | 20 of 20 |
+| Others whose upload got in, with 24 at once | 0 of 20 | 20 of 20 |
+
 ## 1.4.1 (2026-12-23)
 
 Found by testing with Claude, as a connector added by its URL.

@@ -93,8 +93,9 @@ against a real Redis in CI, because a store whose one job is atomicity should no
 certified by a simulator alone.
 
 Each step of an upload is one round trip: looking the ticket up, redeeming it and
-recording the outcome. Every script touches exactly one key, so the layout works on
-Redis Cluster. Two options matter for fleets. `server_clock=True` checks expiry
+recording the outcome. With `max_open_per_owner`, issuing a ticket takes one or more
+extra round trips, and using one takes none. Every script touches exactly one key, so the
+layout works on Redis Cluster. Two options matter for fleets. `server_clock=True` checks expiry
 against Redis's own clock, for replicas whose clocks drift. `legacy_layout=True` keeps
 writing the 0.4.0 key layout during a rolling upgrade, until no 0.4.0 replica is left.
 Records in the old layout are read either way.
@@ -113,6 +114,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 2. A declared `Content-Length` far over the limit is refused with 413, ticket untouched.
    A raw upload's media type is checked here too.
 3. The ticket is looked up by hash. Unknown is 404, already used or expired is 410.
+   A user who already has `max_in_flight_per_owner` uploads running gets 429 here.
 4. The atomic flip. From here the ticket is spent.
 5. The body streams. The size limit is enforced on the bytes actually seen, because a
    chunked upload has no `Content-Length` and a lying one is trivial to send. Exactly
@@ -138,6 +140,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `part_headers_too_large` | 400 | More than 512 KiB of the body is not file data |
 | `too_slow`, `upload_timeout` | 408 | Client stalled (under 64 KiB in 30 s of waiting), or the upload ran past an hour |
 | `too_many_uploads` | 503 | `max_in_flight` reached, ticket untouched, `Retry-After` set |
+| `too_many_for_owner` | 429 | The owner has `max_in_flight_per_owner` uploads running, ticket untouched, `Retry-After` set |
 | `missing_file`, `duplicate_file`, `unexpected_part`, `bad_multipart`, `truncated` | 400 | |
 | `invalid_media_type` | 400 | Declared type is not a valid `type/subtype`, or its parameters are malformed. Ticket untouched on a raw upload. |
 | `unsupported_media_type` | 415 | Declared type not in the accept list. Ticket untouched on a raw upload. |

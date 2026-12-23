@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse, Response
@@ -184,8 +185,9 @@ def scenario(fn: Scenario) -> Scenario:
 
 
 class Bench:
-    def __init__(self, gateway: Any, faults: Faults, port: int) -> None:
+    def __init__(self, gateway: Any, faults: Faults, port: int, let_go: asyncio.Event) -> None:
         self.gateway, self.faults, self.port = gateway, faults, port
+        self.let_go = let_go  # ends the uploads to the "held" destination
 
     async def link(self, destination: str = "any", **options: Any) -> tuple[str, str]:
         issued = await self.gateway.issue(destination, **options)
@@ -359,6 +361,32 @@ async def server_refuses_mid_record(bench: Bench, person: Person) -> list[tuple[
 
 
 @scenario
+async def own_uploads_running(bench: Bench, person: Person) -> list[tuple[str, str]]:
+    # Another file of the same user's is on its way, and the gateway allows one at a time.
+    other, running = await bench.link("held", owner="alice")
+    path, record = await bench.link(owner="alice")
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{bench.port}") as client:
+        bench.let_go.clear()
+        sending = asyncio.create_task(client.post(other, files={"file": b"x"}))
+        while await bench.record(running) != "redeemed":
+            await asyncio.sleep(0.01)
+        await person.open(path)
+        await person.pick("report.bin", 1000)
+        await person.send()
+        said = await person.wait_for("try again")
+        before = await bench.record(record)
+        bench.let_go.set()
+        await sending
+    await person.send()
+    return [
+        ("Too many of your uploads are running. Wait for one to finish.", said),
+        ("This link still works", said),
+        ("issued", before),
+        ("name: report.bin", await person.wait_for("Upload complete")),
+    ]
+
+
+@scenario
 async def connection_cut(bench: Bench, person: Person) -> list[tuple[str, str]]:
     path, record = await bench.link()
     async with Cut(bench.port, 4 * MB) as cut:
@@ -461,6 +489,13 @@ async def main() -> int:
 
         return take
 
+    let_go = asyncio.Event()
+
+    async def held(upload: IncomingFile) -> None:
+        async for _ in upload:
+            pass
+        await let_go.wait()
+
     def policy(text: str) -> bool:  # Firefox asks for an icon by itself
         return text.startswith("policy: ") and not text.endswith("/favicon.ico")
 
@@ -470,9 +505,11 @@ async def main() -> int:
     gateway = UploadGateway(
         base_url=f"http://127.0.0.1:{port}",
         store=MemoryStore(),
+        max_in_flight_per_owner=1,  # only links with an owner count, which is one scenario
         registry=Registry(
             Destination(name="any", sink=sink(0)),
             Destination(name="slow", sink=sink(3)),
+            Destination(name="held", sink=held),
             Destination(name="image", sink=sink(0), max_size=MB, accept=("image/*",)),
             Destination(name="pdf", sink=sink(0), accept=("application/pdf",)),
         ),
@@ -480,7 +517,7 @@ async def main() -> int:
     faults = Faults(Starlette(routes=gateway.routes()))
     server = uvicorn.Server(uvicorn.Config(faults, log_level="error", lifespan="off"))
     serving = asyncio.create_task(server.serve(sockets=[listener]))
-    bench = Bench(gateway, faults, port)
+    bench = Bench(gateway, faults, port, let_go)
     failures = 0
     async with async_playwright() as playwright:
         for name in args.browsers.split(","):

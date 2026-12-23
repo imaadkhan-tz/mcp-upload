@@ -82,9 +82,12 @@ ceiling) run in the before-and-after comparisons for each release.
   `max_in_flight` (100 by default) and refuses beyond it with 503. The cap is shared by
   every user. A client that stalls is cut off, but one that sends just over 64 KiB every
   30 seconds, about 2.2 kB/s, keeps its slot for up to `upload_timeout`, an hour by
-  default. So someone with enough tickets can fill the cap cheaply. Limits per user on
-  tickets and on uploads, a cap across processes and request-size limits at the reverse
-  proxy are yours to configure.
+  default. So someone with enough tickets can fill the cap cheaply, unless you set
+  `max_in_flight_per_owner` on the gateway and `max_open_per_owner` on the store. Both are
+  off by default and count only tickets issued with an `owner`, except that with
+  `authenticate` a running upload without one counts for the token's user. Limits on uploads
+  over time, a cap across processes and request-size limits at the reverse proxy are yours to
+  configure.
 - **Owners.** Pass `owner` when you issue tickets on a server with more than one user.
   Without it, anyone who learns a record id can read that file's name, size and
   digest. Pass it to `status`, `claim` and `resolve_file` too. A call that leaves it out

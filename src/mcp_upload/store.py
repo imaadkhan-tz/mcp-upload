@@ -45,6 +45,26 @@ class StoreFull(Exception):
     memory by asking for tickets. The cap makes that a 503 instead."""
 
 
+class OwnerFull(StoreFull):
+    """One owner holds as many unused tickets as the store's ``max_open_per_owner`` allows.
+    The message is for that person, or a model working for them."""
+
+    def __init__(self, limit: int) -> None:
+        links = "upload link" if limit == 1 else "upload links"
+        super().__init__(
+            f"This user already has {limit} {links} waiting for a file, which is the most this"
+            " server allows. Upload to one of them, or wait until one expires."
+        )
+        self.limit = limit
+
+
+def owner_limit(value: int | None) -> int | None:
+    """``value`` as a store's ``max_open_per_owner``, or ``ValueError``."""
+    if value is not None and value < 1:
+        raise ValueError("max_open_per_owner must be at least 1, or None for no limit")
+    return value
+
+
 class Store(Protocol):
     """Where records live. ``redeem`` and ``claim`` are each one atomic step with one
     winner.
@@ -83,12 +103,20 @@ class MemoryStore:
     ``await self.get(); ...; await self.set()`` look natural.
     """
 
-    def __init__(self, *, max_records: int = 10_000) -> None:
+    def __init__(self, *, max_records: int = 10_000, max_open_per_owner: int | None = None) -> None:
+        """``max_open_per_owner`` is how many unused, unexpired tickets one owner may hold.
+        Another is refused with ``OwnerFull``. Tickets without an owner aren't counted."""
         self._max = max_records
+        self._max_open = owner_limit(max_open_per_owner)
         self._by_id: dict[str, Record] = {}
         self._id_by_hash: dict[str, str] = {}
+        # Ids of the tickets each owner was given. Looked through only when that owner asks
+        # for another, which also drops the ids of tickets that are no longer open.
+        self._given: dict[str, set[str]] = {}
 
     async def put(self, record: Record) -> None:
+        # Before making room below, so an owner over the limit costs nobody else a record.
+        self._count(record)
         if len(self._by_id) >= self._max:
             self._sweep(record.issued_at)
             if len(self._by_id) >= self._max:
@@ -97,6 +125,24 @@ class MemoryStore:
                 raise StoreFull(f"memory store holds {self._max} records")
         self._by_id[record.id] = record
         self._id_by_hash[record.ticket_hash] = record.id
+        if self._max_open is not None and record.owner is not None:
+            self._given.setdefault(record.owner, set()).add(record.id)
+
+    def _count(self, record: Record) -> None:
+        if self._max_open is None or record.owner is None:
+            return
+        still_open = {
+            record_id
+            for record_id in self._given.get(record.owner, ())
+            if (held := self._by_id[record_id]).status is Status.ISSUED
+            and not held.expired(record.issued_at)
+        }
+        if len(still_open) >= self._max_open:
+            raise OwnerFull(self._max_open)
+        if still_open:
+            self._given[record.owner] = still_open
+        else:
+            self._given.pop(record.owner, None)
 
     async def get(self, record_id: str) -> Record | None:
         return self._by_id.get(record_id)
@@ -153,6 +199,10 @@ class MemoryStore:
         for record in dead:
             del self._by_id[record.id]
             self._id_by_hash.pop(record.ticket_hash, None)
+            if record.owner is not None and (given := self._given.get(record.owner)) is not None:
+                given.discard(record.id)
+                if not given:
+                    del self._given[record.owner]
         return len(dead)
 
 
@@ -179,6 +229,8 @@ CREATE TABLE IF NOT EXISTS tickets (
     # For _MAKE_ROOM. Without it a full table is scanned under the write lock on every
     # refused ticket, which took 7 ms at 100,000 records and held up other uploads.
     "CREATE INDEX IF NOT EXISTS tickets_unused ON tickets (expires_at) WHERE status = 'issued'",
+    "CREATE INDEX IF NOT EXISTS tickets_withdrawn ON tickets (retention_until)"
+    " WHERE status = 'failed' AND redeemed_at IS NULL",
 )
 
 # Columns added after the first release. A database created by an older version gets
@@ -200,6 +252,16 @@ _COUNTER = (
     " BEGIN UPDATE ticket_count SET n = n - 1 WHERE id = 0; END",
 )
 
+# For counting one owner's open tickets. Made only when a store sets a limit, since every
+# insert and redemption keeps it up to date. An older version sharing the file does too.
+_OWNER_INDEX = (
+    "CREATE INDEX IF NOT EXISTS tickets_open_by_owner ON tickets (owner, expires_at)"
+    " WHERE status = 'issued'"
+)
+_COUNT_OPEN = (
+    "SELECT COUNT(*) FROM tickets WHERE owner = ? AND status = 'issued' AND expires_at > ?"
+)
+
 _SELECT_BY = {
     "id": "SELECT * FROM tickets WHERE id = ?",
     "ticket_hash": "SELECT * FROM tickets WHERE ticket_hash = ?",
@@ -210,19 +272,24 @@ _INSERT = (
     " retention_until, constraints, status, redeemed_at, finished_at, outcome, owner,"
     " claimed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
-# The cap check and the insert are one statement, so two writers in different processes
-# cannot both see room for one more record and both take it.
+# The cap checks and the insert are one statement, so two writers in different processes
+# cannot both see room for one more record and both take it. A cap that is NULL is not set.
 _INSERT_CAPPED = (
     "INSERT INTO tickets (id, ticket_hash, destination, caller, issued_at, expires_at,"
     " retention_until, constraints, status, redeemed_at, finished_at, outcome, owner,"
     " claimed_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
-    " WHERE (SELECT n FROM ticket_count WHERE id = 0) < ?"
+    " WHERE (? IS NULL OR (SELECT n FROM ticket_count WHERE id = 0) < ?)"
+    " AND (? IS NULL OR (SELECT COUNT(*) FROM tickets"
+    " WHERE owner = ? AND status = 'issued' AND expires_at > ?) < ?)"
 )
 
-# What a full store deletes, in order: records past retention, then expired tickets
-# nobody used. The second loses only the answer "expired", which becomes "unknown".
+# What a full store deletes, in order: records past retention, then tickets that were
+# withdrawn, then expired tickets nobody used. The last loses only the answer "expired",
+# which becomes "unknown". The second takes the time as well, only to be called like the
+# others: what the first left is all past it.
 _MAKE_ROOM = (
     "DELETE FROM tickets WHERE retention_until <= ?",
+    "DELETE FROM tickets WHERE status = 'failed' AND redeemed_at IS NULL AND retention_until > ?",
     "DELETE FROM tickets WHERE status = 'issued' AND expires_at <= ?",
 )
 
@@ -261,20 +328,25 @@ class SqliteStore:
         *,
         timeout: float = 10.0,
         max_records: int | None = 100_000,
+        max_open_per_owner: int | None = None,
         threads: int = 2,
     ) -> None:
         """``max_records`` bounds the table the same way the in-memory store is bounded.
         When it is reached, records past their retention deadline are deleted first, then
-        expired tickets nobody used, and if that frees nothing the new record is refused
-        with ``StoreFull``. The cap
-        holds across every process sharing the file. Pass ``None`` only if something
-        else sweeps the table on a schedule.
+        unused tickets that were withdrawn or have expired, and if that frees nothing the
+        new record is refused with ``StoreFull``. The cap holds across every process sharing
+        the file. Pass ``None`` only if something else sweeps the table on a schedule.
+
+        ``max_open_per_owner`` is how many unused, unexpired tickets one owner may hold.
+        Another is refused with ``OwnerFull``. It holds across every process sharing the
+        file, if each sets it. Tickets without an owner aren't counted.
 
         ``threads`` is the size of the store's thread pool, and so the number of
         connections it keeps open."""
         self._path = str(path)
         self._timeout = timeout
         self._max = max_records
+        self._max_open = owner_limit(max_open_per_owner)
         self._threads = threads
         self._executor: ThreadPoolExecutor | None = None
         self._local = threading.local()
@@ -294,6 +366,8 @@ class SqliteStore:
                         conn.execute(f"ALTER TABLE tickets ADD COLUMN {column} {kind}")
                 for statement in _COUNTER:
                     conn.execute(statement)
+                if self._max_open is not None:
+                    conn.execute(_OWNER_INDEX)
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
@@ -369,15 +443,23 @@ class SqliteStore:
             None,
         )
         conn = self._conn()
+        now = record.issued_at.timestamp()
+        max_open = None if record.owner is None else self._max_open
+        capped = (*row, self._max, self._max, max_open, record.owner, now, max_open)
         with self._write:
-            if self._max is None:
+            if self._max is None and max_open is None:
                 conn.execute(_INSERT, row)
                 return
-            if conn.execute(_INSERT_CAPPED, (*row, self._max)).rowcount == 1:
+            if conn.execute(_INSERT_CAPPED, capped).rowcount == 1:
                 return
             for make_room in _MAKE_ROOM:
-                conn.execute(make_room, (record.issued_at.timestamp(),))
-                if conn.execute(_INSERT_CAPPED, (*row, self._max)).rowcount == 1:
+                # First, so an owner over the limit costs nobody else a record.
+                if max_open is not None:
+                    (held,) = conn.execute(_COUNT_OPEN, (record.owner, now)).fetchone()
+                    if held >= max_open:
+                        raise OwnerFull(max_open)
+                conn.execute(make_room, (now,))
+                if conn.execute(_INSERT_CAPPED, capped).rowcount == 1:
                     return
             raise StoreFull(f"sqlite store holds {self._max} records")
 

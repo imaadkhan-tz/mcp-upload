@@ -12,16 +12,17 @@ import asyncio
 import base64
 import hashlib
 import importlib.util
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
 import pytest
 from starlette.applications import Starlette
 
-from mcp_upload import Destination, MemoryStore, Registry, UploadGateway
+from mcp_upload import Destination, MemoryStore, Registry, SqliteStore, UploadGateway
 from tests.conftest import Upstream
 
 HAS_OFFICIAL_SDK = importlib.util.find_spec("mcp.server.mcpserver") is not None
@@ -741,6 +742,125 @@ async def test_a_full_store_is_a_tool_error_and_is_logged(
     with pytest.raises(files.tool_error, match="Too many uploads are pending"):
         await files.receive(Ctx(), "reports", _files.FileInput(**described()))
     assert "store is full" in caplog.text
+
+
+async def test_a_call_over_the_owners_limit_holds_none_of_its_tickets(upstream: Upstream) -> None:
+    # The client never sees these targets. If the ones made before the refusal stayed open,
+    # asking again would be refused until they expired.
+    files = mcp_files.FilesExtension(make_gateway(upstream, MemoryStore(max_open_per_owner=2)))
+    with pytest.raises(files.tool_error):
+        await files.receive(Ctx(), "reports", some_files(3), owner="alice")
+    asked = await files.receive(Ctx(), "reports", some_files(2), owner="alice")
+    assert isinstance(asked, InputRequiredResult)
+
+
+def some_files(count: int) -> list[_files.FileInput]:
+    return [_files.FileInput(**{**described(), "id": f"file_{i}"}) for i in range(count)]
+
+
+async def test_a_call_with_more_files_than_links_allowed_says_so(upstream: Upstream) -> None:
+    # The owner holds none, so "you already have two" would be wrong, and waiting no help.
+    files = mcp_files.FilesExtension(make_gateway(upstream, MemoryStore(max_open_per_owner=2)))
+    with pytest.raises(files.tool_error, match="3 files .* 2 unused .* fewer files"):
+        await files.receive(Ctx(), "reports", some_files(3), owner="alice")
+    await files.receive(Ctx(), "reports", some_files(2), owner="alice")
+    with pytest.raises(files.tool_error, match="already has 2 upload links"):
+        await files.receive(Ctx(), "reports", some_files(1), owner="alice")
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+async def test_refused_calls_do_not_fill_the_store(
+    upstream: Upstream, kind: str, tmp_path: Path
+) -> None:
+    # Closed tickets no longer count against their owner, so if a store kept them, one user
+    # could fill it for a day by repeating a call that is always refused.
+    options = {"max_records": 30, "max_open_per_owner": 5}
+    store: Any = (
+        MemoryStore(**options) if kind == "memory" else SqliteStore(tmp_path / "t.db", **options)
+    )
+    files = mcp_files.FilesExtension(make_gateway(upstream, store))
+    for _ in range(20):
+        with pytest.raises(files.tool_error, match="fewer files"):
+            await files.receive(Ctx(), "reports", some_files(6), owner="alice")
+    for i in range(20):
+        asked = await files.receive(Ctx(), "reports", some_files(1), owner=f"user-{i}")
+        assert isinstance(asked, InputRequiredResult)
+
+
+async def test_a_call_cut_short_by_a_full_store_gives_its_places_back(upstream: Upstream) -> None:
+    files = mcp_files.FilesExtension(make_gateway(upstream, MemoryStore(max_records=3)))
+    with pytest.raises(files.tool_error, match="Too many uploads are pending"):
+        await files.receive(Ctx(), "reports", some_files(4))
+    assert isinstance(await files.receive(Ctx(), "reports", some_files(3)), InputRequiredResult)
+
+
+class Failing(MemoryStore):
+    """A store whose third ticket goes wrong as ``how`` says, once."""
+
+    def __init__(self, how: Callable[[], Awaitable[None]]) -> None:
+        super().__init__(max_open_per_owner=3)
+        self.how: Callable[[], Awaitable[None]] | None = how
+        self.puts = 0
+
+    async def put(self, record: Any) -> None:
+        self.puts += 1
+        if self.puts == 3 and self.how is not None:
+            how, self.how = self.how, None
+            await how()
+        await super().put(record)
+
+
+@pytest.mark.parametrize("how", ["the store fails", "the request is cancelled"])
+async def test_a_call_that_breaks_off_holds_none_of_its_tickets(
+    upstream: Upstream, how: str
+) -> None:
+    reached = asyncio.Event()
+
+    async def fail() -> None:
+        raise ConnectionError("store went away")
+
+    async def hang() -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    gateway = make_gateway(upstream, Failing(fail if how == "the store fails" else hang))
+    files = mcp_files.FilesExtension(gateway)
+    call = asyncio.create_task(files.receive(Ctx(), "reports", some_files(3), owner="alice"))
+    if how == "the store fails":
+        with pytest.raises(ConnectionError):
+            await call
+    else:
+        await reached.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    await asyncio.wait(gateway._recording)
+    asked = await files.receive(Ctx(), "reports", some_files(3), owner="alice")
+    assert isinstance(asked, InputRequiredResult)
+
+
+async def test_tickets_that_cannot_be_closed_do_not_hide_the_refusal(
+    upstream: Upstream, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Stuck(MemoryStore):
+        async def finish(self, *args: Any, **kwargs: Any) -> Any:
+            raise ConnectionError("store went away")
+
+    monkeypatch.setattr("mcp_upload.gateway._RECORD_FOR", 0.05)
+    files = mcp_files.FilesExtension(make_gateway(upstream, Stuck(max_open_per_owner=1)))
+    with pytest.raises(files.tool_error, match="fewer files"):
+        await files.receive(Ctx(), "reports", some_files(2), owner="alice")
+    assert "the store did not confirm it" in caplog.text
+
+
+async def test_a_refused_owner_is_logged_without_naming_them(
+    upstream: Upstream, caplog: pytest.LogCaptureFixture
+) -> None:
+    files = mcp_files.FilesExtension(make_gateway(upstream, MemoryStore(max_open_per_owner=1)))
+    with pytest.raises(files.tool_error):
+        await files.receive(Ctx(), "reports", some_files(2), owner="alice")
+    assert "refused a file for reports" in caplog.text and "limit of 1" in caplog.text
+    assert "alice" not in caplog.text
 
 
 async def test_a_target_that_takes_a_bearer_token_needs_an_owner(upstream: Upstream) -> None:

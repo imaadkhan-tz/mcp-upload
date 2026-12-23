@@ -49,6 +49,14 @@ round trips for both ``get_by_hash`` and ``redeem``. Putting a hash tag derived 
 ticket hash in both key names would put them in one slot, but then the id alone could
 not name the record, so it does not help.
 
+**The limit per owner** (``max_open_per_owner``) keeps one more key for each owner, a sorted
+set of the records of that owner's unused tickets, scored by when they expire. It lives in
+another slot than the records, so no script can see both. The set therefore only ever claims
+too much: a ticket is entered when it is issued and not taken out when it is used. When an
+owner's set is full, ``put`` looks up which of its tickets are still unused, drops the rest and
+tries again. That leaves the upload path at one round trip per call, and it stays right when a
+replica without the setting redeems a ticket.
+
 **Records written by 0.4.0** (``{prefix}:rec:{id}`` holding the record, and
 ``{prefix}:hash:{hash}`` holding the id) are still read, redeemed, finished, claimed and
 swept: every lookup that misses the new layout falls back to the old one. Records live
@@ -60,6 +68,7 @@ records the old way, and turn it off once no 0.4.0 replica is left.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from datetime import UTC, datetime
@@ -69,6 +78,7 @@ from redis.asyncio import Redis
 from redis.commands.core import AsyncScript
 from redis.typing import EncodableT
 
+from .store import OwnerFull, owner_limit
 from .tickets import (
     UNFINISHED,
     ClaimError,
@@ -165,6 +175,28 @@ redis.call('EXPIRE', KEYS[1], ARGV[1])
 return 1
 """
 
+# KEYS[1] is an owner's sorted set. ARGV is (record key, its expiry, now, the limit, ttl
+# seconds, server clock flag). Returns 1 if the ticket is in the set. One that already was
+# counts as a repeat of the call that entered it. The clock is the one that redemption uses.
+_OPEN_LUA = """
+local now = ARGV[3]
+if ARGV[6] == '1' then
+    local t = redis.call('TIME')
+    now = string.format('%s.%06d', t[1], tonumber(t[2]))
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if not redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+    if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[4]) then
+        return 0
+    end
+    redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+end
+if redis.call('TTL', KEYS[1]) < tonumber(ARGV[5]) then
+    redis.call('EXPIRE', KEYS[1], ARGV[5])
+end
+return 1
+"""
+
 _CLAIM_ERRORS = {
     "not_found": ClaimError.NOT_FOUND,
     "already_claimed": ClaimError.ALREADY_CLAIMED,
@@ -200,6 +232,10 @@ class RedisStore:
 
     ``legacy_layout=True`` writes new records in the 0.4.0 key layout, for a rolling
     upgrade while 0.4.0 replicas still serve traffic. See the module docstring.
+
+    ``max_open_per_owner`` is how many unused, unexpired tickets one owner may hold.
+    Another is refused with ``OwnerFull``. It holds across every replica that sets it, and
+    counts the tickets issued since it was set. Tickets without an owner aren't counted.
     """
 
     def __init__(
@@ -209,6 +245,7 @@ class RedisStore:
         prefix: str = "mcp_upload",
         server_clock: bool = False,
         legacy_layout: bool = False,
+        max_open_per_owner: int | None = None,
     ) -> None:
         self._redis = client
         self._prefix = prefix
@@ -217,6 +254,8 @@ class RedisStore:
         #: gateway leaves the decision to it instead of pre-checking with the local one.
         self.decides_expiry = server_clock
         self._legacy_layout = legacy_layout
+        self._max_open = owner_limit(max_open_per_owner)
+        self._open: AsyncScript = client.register_script(_OPEN_LUA)
         self._redeem: AsyncScript = client.register_script(_REDEEM_LUA)
         self._finish: AsyncScript = client.register_script(_FINISH_LUA)
         self._claim: AsyncScript = client.register_script(_CLAIM_LUA)
@@ -235,6 +274,10 @@ class RedisStore:
 
     def _legacy_hash_key(self, ticket_hash: str) -> str:
         return f"{self._prefix}:hash:{ticket_hash}"
+
+    def _owner_key(self, owner: str) -> str:
+        # Hashed, because an owner can be an email address and key names end up in logs.
+        return f"{self._prefix}:open:{hashlib.sha256(owner.encode()).hexdigest()}"
 
     def _remember(self, record_id: str, ticket_hash: str) -> None:
         memo = self._memo
@@ -265,8 +308,42 @@ class RedisStore:
         pipe.eval(_PUT_LUA, 1, record_key, *flat)
         pipe.set(index_key, index_value, ex=ttl)
         await pipe.execute()
+        if self._max_open is not None and record.owner is not None:
+            # After the record, so that a record missing below is one that is gone.
+            entered = await self._enter(record, record.owner, record_key, ttl, self._max_open)
+            if not entered:
+                await self._redis.delete(record_key)
+                await self._redis.delete(index_key)
+                raise OwnerFull(self._max_open)
         if not self._legacy_layout:
             self._remember(record.id, record.ticket_hash)
+
+    async def _enter(
+        self, record: Record, owner: str, record_key: str, ttl: int, limit: int
+    ) -> bool:
+        """Count a ticket against its owner, unless that would be one too many."""
+        key = self._owner_key(owner)
+        expires, now = repr(record.expires_at.timestamp()), repr(record.issued_at.timestamp())
+        args: list[str | int] = [record_key, expires, now, limit, ttl, self._server_clock]
+        # Other calls for this owner change the set in between, so one look is not enough.
+        for _ in range(3):
+            if await self._open(keys=[key], args=args):
+                return True
+            entered: list[Any] = await self._redis.zrange(key, 0, -1)
+            pipe = self._redis.pipeline(transaction=False)
+            for member in entered:
+                pipe.hget(member, "status")
+            statuses = await pipe.execute()
+            used = [
+                member
+                for member, status in zip(entered, statuses, strict=True)
+                if status is None or _text(status) != Status.ISSUED.value
+            ]
+            if used:
+                await self._redis.zrem(key, *used)
+            elif len(entered) >= limit:
+                return False
+        return False
 
     async def get(self, record_id: str) -> Record | None:
         key = await self._locate(record_id)

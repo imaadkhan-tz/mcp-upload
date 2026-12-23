@@ -45,6 +45,7 @@ EXPLAIN = {
     "ticket_expired": "This link has expired.",
     "unknown_ticket": "This link isn't valid.",
     "too_many_uploads": "The server is busy.",
+    "too_many_for_owner": "Too many of your uploads are running. Wait for one to finish.",
     "too_slow": "The file was arriving too slowly.",
     "upload_timeout": "The upload took too long.",
     "client_disconnected": "The connection broke before the whole file arrived.",

@@ -411,6 +411,27 @@ async def test_a_full_store_is_an_internal_error(upstream: Upstream) -> None:
     await gateway.aclose()
 
 
+async def test_an_owner_over_the_limit_is_told_so(
+    upstream: Upstream, caplog: pytest.LogCaptureFixture
+) -> None:
+    from mcp.client.client import Client
+
+    registry = Registry(Destination(name="files", url="http://backend.test/{id}"))
+    gateway = UploadGateway(
+        base_url=BASE,
+        registry=registry,
+        store=MemoryStore(max_open_per_owner=1),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(upstream.handler)),
+    )
+    async with Client(build("mcp", gateway, owner=lambda ctx: "alice")) as client:
+        await authorize_upload(client, name="a")
+        with pytest.raises(MCPError, match="1 upload link") as refused:
+            await authorize_upload(client, name="b")
+    assert refused.value.data == {"reason": "ownerFull"}
+    assert "limit of 1" in caplog.text and "alice" not in caplog.text
+    await gateway.aclose()
+
+
 @pytest.mark.parametrize("framework", FRAMEWORKS)
 @pytest.mark.parametrize("enabled", [False, None])
 async def test_a_server_without_the_method_says_method_not_found(
