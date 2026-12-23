@@ -31,6 +31,10 @@ from mcp_upload import gateway as gateway_module
 from tests.conftest import BASE_URL, multipart
 
 
+class DatabaseDown(Exception):
+    """What a database client raises: its own error, none of the built-in ones."""
+
+
 class FailingStore(MemoryStore):
     """A store whose ``finish`` raises ``failures`` times, as a database that is
     failing over does. With ``written`` the record is saved before the error."""
@@ -48,7 +52,7 @@ class FailingStore(MemoryStore):
         if self.finishes <= self.failures:
             if self.written:
                 await super().finish(record_id, status, outcome, now)
-            raise ConnectionError("store is failing over")
+            raise DatabaseDown("store is failing over")
         return await super().finish(record_id, status, outcome, now)
 
 
@@ -121,6 +125,26 @@ async def test_an_upload_that_cannot_be_recorded_is_not_reported_as_completed(
     assert sink.files == [b"hello"]
     assert issued.record.id in caplog.text
     assert issued.secret not in caplog.text
+    (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert error.exc_info and error.exc_info[0] is DatabaseDown
+
+
+async def test_a_store_that_never_answers_does_not_hold_the_upload_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class HungStore(MemoryStore):
+        async def finish(
+            self, record_id: str, status: Status, outcome: Outcome, now: datetime
+        ) -> Record | None:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    monkeypatch.setattr(gateway_module, "_RECORD_FOR", 0.3)
+    gateway, finals = build(HungStore(), Kept())
+    issued = await gateway.issue("sink")
+    response = await asyncio.wait_for(send(gateway, issued.upload_url), 5)
+    assert (response.status_code, response.json()["error"]) == (500, "not_recorded")
+    assert len(finals) == 1
 
 
 async def test_a_record_deleted_during_the_upload_is_not_reported_as_completed() -> None:
@@ -213,6 +237,54 @@ async def test_an_upload_the_server_cancels_is_recorded_as_abandoned() -> None:
     assert (status["status"], status["error"]) == ("failed", "abandoned")
 
 
+async def test_closing_right_after_a_cancel_still_records_the_upload() -> None:
+    # What uvicorn does at its shutdown timeout: it cancels the requests and goes on
+    # without waiting for them, so none has run its cleanup when the gateway closes.
+    reading = asyncio.Event()
+
+    async def slow(upload: IncomingFile) -> None:
+        reading.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            for _ in range(5):  # a sink with some cleaning up to do
+                await asyncio.sleep(0)
+
+    gateway, _ = build(MemoryStore(), slow)
+    issued = await gateway.issue("sink")
+    body, content_type = multipart([("file", "a.txt", b"hello", "text/plain")])
+    upload = asyncio.create_task(gateway.handle(request_for(issued.upload_url, body, content_type)))
+    await reading.wait()
+    upload.cancel()
+    await gateway.aclose()
+    status = await gateway.status(issued.record.id)
+    assert (status["status"], status["error"]) == ("failed", "abandoned")
+    with pytest.raises(asyncio.CancelledError):
+        await upload
+
+
+async def test_closing_does_not_wait_forever_for_an_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway_module, "_RECORD_FOR", 0.2)
+    reading = asyncio.Event()
+
+    async def slow(upload: IncomingFile) -> None:
+        reading.set()
+        await asyncio.Event().wait()
+
+    gateway, _ = build(MemoryStore(), slow)
+    issued = await gateway.issue("sink")
+    body, content_type = multipart([("file", "a.txt", b"hello", "text/plain")])
+    upload = asyncio.create_task(gateway.handle(request_for(issued.upload_url, body, content_type)))
+    await reading.wait()
+    await asyncio.wait_for(gateway.aclose(), 5)
+    assert not upload.done()  # nobody cancelled it, and it is not ours to cancel
+    upload.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await upload
+
+
 async def test_a_cancel_while_the_outcome_is_being_recorded_does_not_lose_it() -> None:
     recording, resume = asyncio.Event(), asyncio.Event()
 
@@ -233,6 +305,8 @@ async def test_a_cancel_while_the_outcome_is_being_recorded_does_not_lose_it() -
     with pytest.raises(asyncio.CancelledError):
         await upload
     closing = asyncio.create_task(gateway.aclose())
+    await asyncio.wait({closing}, timeout=0.05)
+    assert not closing.done()
     resume.set()
     await closing
     assert (await gateway.status(issued.record.id))["status"] == "completed"

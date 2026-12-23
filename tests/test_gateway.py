@@ -855,15 +855,16 @@ async def test_backend_gets_one_content_type_however_the_author_spelled_theirs(
     assert sent["x-key"] == "k"
 
 
-@pytest.mark.parametrize("call", ["status", "claim", "resume", "resolve"])
+@pytest.mark.parametrize("call", ["status", "claim", "resume", "resolve", "resolve unclaimed"])
 async def test_no_identity_is_not_every_identity(
     gateway: UploadGateway, client: httpx.AsyncClient, call: str
 ) -> None:
     # current_principal() is None for a call with no token. Passed on as the owner, it
     # must not open every user's files.
     owned = await issue(gateway, owner="alice")
+    another = await issue(gateway, owner="alice")
     shared = await issue(gateway)
-    for issued in (owned, shared):
+    for issued in (owned, another, shared):
         assert (await post(client, issued.upload_url, [FILE])).status_code == 200
 
     async def sees(issued: Issued, **owner: Any) -> bool:
@@ -875,7 +876,8 @@ async def test_no_identity_is_not_every_identity(
             if call == "claim":
                 await gateway.claim(issued.record.id, **owner)
             else:
-                await resolve_file(gateway, gateway.uri(issued.record.id), **owner)
+                claim = call == "resolve"
+                await resolve_file(gateway, gateway.uri(issued.record.id), claim=claim, **owner)
         except (ClaimRefused, FileReferenceError) as refused:
             assert getattr(refused.reason, "value", refused.reason) == "not_found"
             return False
@@ -885,9 +887,7 @@ async def test_no_identity_is_not_every_identity(
     assert not await sees(owned, owner="bob")
     assert await sees(shared, owner=None)  # it was issued without an owner
     # The server's own code, which asks for no user, says so or passes nothing.
-    if call in ("claim", "resolve"):
-        assert await sees(owned, owner=ANY_OWNER)
-    else:
-        assert await sees(owned, owner=ANY_OWNER)
-        assert await sees(owned)
+    assert await sees(owned, owner=ANY_OWNER)
+    assert await sees(another)
+    if call not in ("claim", "resolve"):  # those two work once per file
         assert await sees(owned, owner="alice")

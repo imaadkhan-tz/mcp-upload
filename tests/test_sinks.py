@@ -393,9 +393,9 @@ async def test_waiting_for_a_slow_client_does_not_count_against_the_sink() -> No
 
     async def slow_body() -> AsyncIterator[bytes]:
         yield b'--b\r\nContent-Disposition: form-data; name="file"; filename="a"\r\n\r\n'
-        for _ in range(4):
-            yield b"x" * 10
-            await asyncio.sleep(0.15)  # the client's own pace, longer in all than the timeout
+        for _ in range(2):
+            yield b"x" * 2000  # enough that the sink gets it now, and waits for the next
+            await asyncio.sleep(0.5)  # longer than the sink's timeout
         yield b"\r\n--b--\r\n"
 
     gateway = make_gateway(sink, timeout=0.3)
@@ -407,7 +407,7 @@ async def test_waiting_for_a_slow_client_does_not_count_against_the_sink() -> No
             headers={"Content-Type": "multipart/form-data; boundary=b"},
         )
     assert response.json()["status"] == "completed"
-    assert received == [b"x" * 40]
+    assert received == [b"x" * 4000]
 
 
 async def test_a_failure_before_the_file_part_never_calls_the_sink() -> None:
@@ -532,7 +532,7 @@ async def test_filesystem_sink_takes_the_longest_filename(
 async def test_filesystem_sink_refuses_a_template_with_no_room_for_the_filename(
     tmp_path: Path,
 ) -> None:
-    gateway = make_gateway(filesystem(tmp_path, name_template="x" * 254 + "{filename}"))
+    gateway = make_gateway(filesystem(tmp_path, name_template="x" * 255 + "{filename}"))
     issued = await gateway.issue("sink")
     async with client_for(gateway) as client:
         response = await send(client, issued.upload_url, b"hello", filename="report.txt")

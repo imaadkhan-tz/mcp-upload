@@ -6,7 +6,7 @@ the bytes". The official files extension that replaced it has its own shapes, wh
 ``mcp_upload.adapters.mcp_files`` builds.
 
 Keys are camelCase because they are JSON, not Python. They are TypedDicts rather than
-models so the core has no dependency on a validation library; the MCP SDK builds a
+models because the library only builds them and never parses them; the MCP SDK builds a
 tool output schema from them on its own.
 """
 

@@ -231,11 +231,13 @@ def _capped(kind: str, path: Path, max_records: int) -> Store:
 async def test_a_full_store_drops_expired_tickets_nobody_used(kind: str, tmp_path: Path) -> None:
     # Unused tickets expire after minutes but are kept for a day, so without this one
     # user's abandoned tickets would block everyone else's until the next day.
-    store = _capped(kind, tmp_path, 3)
+    store = _capped(kind, tmp_path, 4)
     unused, used = make_record("unused"), make_record("used")
+    arriving = make_record("arriving")
     live = make_record("live", ttl_minutes=120)
-    for record in (unused, used, live):
+    for record in (unused, used, arriving, live):
         await store.put(record)
+    await store.redeem(arriving.ticket_hash, NOW)
     await store.redeem(used.ticket_hash, NOW)
     await store.finish(used.id, Status.COMPLETED, Outcome(size=1), NOW)
 
@@ -244,7 +246,8 @@ async def test_a_full_store_drops_expired_tickets_nobody_used(kind: str, tmp_pat
     await store.put(fresh)
     assert await store.get(unused.id) is None
     assert await store.get_by_hash(unused.ticket_hash) is None
-    for kept in (used, live, fresh):  # an outcome, and tickets that still work
+    # An outcome, an upload in progress, and tickets that still work.
+    for kept in (used, arriving, live, fresh):
         assert await store.get(kept.id) is not None
     with pytest.raises(StoreFull):
         await store.put(make_record("one-more", issued_at=later))

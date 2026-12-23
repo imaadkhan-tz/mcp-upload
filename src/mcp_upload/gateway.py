@@ -325,6 +325,8 @@ class UploadGateway:
         self._queue_size = queue_size
         self._max_in_flight = max_in_flight
         self._in_flight = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
         self._stall_timeout = None if stall_timeout is None else stall_timeout.total_seconds()
         self._stall_min_bytes = stall_min_bytes
         self._upload_timeout = None if upload_timeout is None else upload_timeout.total_seconds()
@@ -604,10 +606,16 @@ class UploadGateway:
         return value
 
     async def aclose(self) -> None:
-        """Wait for outcomes still being recorded, then close the HTTP client unless it
-        is yours. Call it at shutdown, before closing the store."""
-        if self._recording:
-            await asyncio.wait(self._recording)
+        """Wait for uploads to end and for their outcomes to be recorded, 15 seconds at
+        most, then close the HTTP client unless it is yours. Call it at shutdown, before
+        closing the store."""
+        # A server that has cancelled its requests does not wait for them, so they may
+        # not have come as far as recording yet.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_RECORD_FOR):
+                await self._idle.wait()
+                if self._recording:
+                    await asyncio.wait(self._recording)
         if self._owns_http:
             await self._http.aclose()
 
@@ -691,10 +699,13 @@ class UploadGateway:
         if self._max_in_flight is not None and self._in_flight >= self._max_in_flight:
             return self._error_response(request, None, "too_many_uploads")
         self._in_flight += 1
+        self._idle.clear()
         try:
             return await self._ingest_in_slot(request, secret, raw)
         finally:
             self._in_flight -= 1
+            if not self._in_flight:
+                self._idle.set()
 
     async def _ingest_in_slot(self, request: Request, secret: str, raw: bool) -> Response:
         principal: str | None = None
@@ -770,18 +781,21 @@ class UploadGateway:
                 self._record(redeemed.id, Status.FAILED, Outcome(error="abandoned"), self._clock())
                 raise
             now = self._clock()
-            recorded = await asyncio.shield(self._record(redeemed.id, status, outcome, now))
-            if status is Status.COMPLETED and not recorded:
-                # The destination has the file, but no tool can ever see or claim it, so
-                # this upload is no use to anyone. The hook gets the size and name too.
-                status, outcome = Status.FAILED, replace(outcome, error="not_recorded")
-            self._telemetry.finished(
-                span,
-                dest.name,
-                "completed" if status is Status.COMPLETED else outcome.error or "internal",
-                outcome.size,
-                time.monotonic() - started,
-            )
+            recorded = True
+            try:
+                recorded = await asyncio.shield(self._record(redeemed.id, status, outcome, now))
+            finally:  # also when the request is cancelled here, which loses only the answer
+                if status is Status.COMPLETED and not recorded:
+                    # The destination has the file, but the store never confirmed it, so
+                    # nobody can count on it. The hook gets the size and name too.
+                    status, outcome = Status.FAILED, replace(outcome, error="not_recorded")
+                self._telemetry.finished(
+                    span,
+                    dest.name,
+                    "completed" if status is Status.COMPLETED else outcome.error or "internal",
+                    outcome.size,
+                    time.monotonic() - started,
+                )
         final = redeemed.finished(status, outcome, now)
         request.state.mcp_upload_final = final
         if status is Status.COMPLETED:
@@ -803,6 +817,7 @@ class UploadGateway:
         self, record_id: str, status: Status, outcome: Outcome, now: datetime
     ) -> bool:
         delay = 0.1
+        failure: Exception | None = None
         try:
             async with asyncio.timeout(_RECORD_FOR):
                 while True:
@@ -812,6 +827,7 @@ class UploadGateway:
                         # Any store may be behind this, so any error may be temporary.
                         # Repeating is safe: finish leaves a record with an end alone.
                         logger.warning("could not record %s, trying again: %r", record_id, exc)
+                        failure = exc
                     else:
                         if stored is None:
                             logger.error("%s ended %s, but its record is gone", record_id, status)
@@ -819,7 +835,9 @@ class UploadGateway:
                     await asyncio.sleep(delay)
                     delay = min(delay * 2, 2.0)
         except TimeoutError:
-            logger.error("%s ended %s, but the store did not record it", record_id, status)
+            logger.error(
+                "%s ended %s, but the store did not confirm it", record_id, status, exc_info=failure
+            )
             return False
 
     async def _authenticated(self, request: Request) -> tuple[Response | None, str | None]:

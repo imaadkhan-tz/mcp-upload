@@ -2799,10 +2799,8 @@ async def stuck_sink(src: str) -> dict[str, Any]:
     upload?"""
     stack = start(src, sink="memory", max_in_flight=4, dest_timeout=2, upload_timeout=20)
     data = bytes(8 * MB)
-    stuck = [
-        asyncio.create_task(send(stack, await issue(stack), named_body(data, "stuck.bin")))
-        for _ in range(4)
-    ]
+    tickets = [await issue(stack) for _ in range(4)]
+    stuck = [asyncio.create_task(send(stack, t, named_body(data, "stuck.bin"))) for t in tickets]
     await asyncio.sleep(0.5)
     began = time.monotonic()
     ticket = await issue(stack)
@@ -2812,10 +2810,13 @@ async def stuck_sink(src: str) -> dict[str, Any]:
             break
         await asyncio.sleep(0.25)
     waited = time.monotonic() - began
+    await asyncio.gather(*stuck)
+    # From the records: a client still sending when it is refused may lose the answer.
+    ended = [await status_of(stack, t["id"]) for t in tickets]
     return finish(
         stack,
         {
-            "stuck_outcomes": outcomes(list(await asyncio.gather(*stuck))),
+            "stuck_outcomes": dict(Counter(str(s.get("error") or s["status"]) for s in ended)),
             "honest_outcome": outcomes([reply]),
             "honest_waited_s": round(waited, 1),
         },
@@ -2846,10 +2847,18 @@ async def long_filenames(src: str) -> dict[str, Any]:
 
 @scenario
 async def shutdown_mid_upload(src: str) -> dict[str, Any]:
-    """The gateway gets SIGTERM with 20 uploads in progress and stops waiting for them after
-    a second. What does the next process, on the same SQLite file, say about them?"""
+    """The gateway gets SIGTERM with uploads in progress, one or 20 of them, to a backend or
+    a sink, and stops waiting for them after a second. What does the next process, on the
+    same SQLite file, say about them?"""
+    shapes = [(sink, n) for sink in (None, "memory") for n in (1, 20)]
+    results = [await _shutdown_mid_upload(src, sink, n) for sink, n in shapes]
+    return {f"{sink or 'backend'}_{n}": r for (sink, n), r in zip(shapes, results, strict=True)}
+
+
+async def _shutdown_mid_upload(src: str, sink: str | None, n: int) -> dict[str, Any]:
     db = os.path.join(tempfile.mkdtemp(), "tickets.db")
-    first = start(src, store="sqlite", db=db, graceful_timeout=1)
+    options = {"sink": sink} if sink else {}
+    first = start(src, store="sqlite", db=db, graceful_timeout=1, **options)
 
     async def slow() -> AsyncIterator[bytes]:
         yield part_head("slow.bin")
@@ -2858,9 +2867,9 @@ async def shutdown_mid_upload(src: str) -> dict[str, Any]:
             await asyncio.sleep(0.5)
         yield TAIL
 
-    tickets = [await issue(first) for _ in range(20)]
+    tickets = [await issue(first) for _ in range(n)]
     uploads = [asyncio.create_task(send(first, t, slow, timeout=60)) for t in tickets]
-    await asyncio.sleep(2)
+    await asyncio.sleep(1)
     before = [(await status_of(first, t["id"])).get("status") for t in tickets]
     first.gateway.terminate()
     code = await asyncio.to_thread(first.gateway.wait, 20)

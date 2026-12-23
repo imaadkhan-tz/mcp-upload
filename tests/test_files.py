@@ -674,8 +674,11 @@ async def deliver(gateway: UploadGateway, asked: Any, data: bytes) -> None:
         assert (await http.post(target["url"], files=sent)).status_code == 200
 
 
+@pytest.mark.parametrize("stranger", ["mallory", None])
 @pytest.mark.parametrize("once", [True, False])
-async def test_another_user_cannot_finish_the_upload(upstream: Upstream, once: bool) -> None:
+async def test_another_user_cannot_finish_the_upload(
+    upstream: Upstream, once: bool, stranger: str | None
+) -> None:
     gateway = make_gateway(upstream, MemoryStore())
     files = mcp_files.FilesExtension(gateway)
     file = _files.FileInput(**described())
@@ -684,7 +687,7 @@ async def test_another_user_cannot_finish_the_upload(upstream: Upstream, once: b
     await deliver(gateway, asked, DATA)
     retry = Ctx(asked.request_state)
     with pytest.raises(MCPError) as caught:
-        await files.receive(retry, "reports", file, owner="mallory", once=once)
+        await files.receive(retry, "reports", file, owner=stranger, once=once)
     assert caught.value.error.code == -32602
     received = await files.receive(retry, "reports", file, owner="alice", once=once)
     assert isinstance(received, list) and received[0].size == len(DATA)

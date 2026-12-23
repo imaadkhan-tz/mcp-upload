@@ -360,9 +360,36 @@ def only_outcome(
 
 def expired_tickets_fill_store(r: dict[str, Any], out: Problems) -> None:
     for store in ("memory", "sqlite"):
-        only_outcome(f"expired_tickets_fill_store.{store}", "upload_outcomes", {"completed": 50})(
-            r.get(store) or {}, out
-        )
+        part, name = r.get(store) or {}, f"expired_tickets_fill_store.{store}"
+        only_outcome(name, "upload_outcomes", {"completed": 50})(part, out)
+        if part.get("refused_while_the_tickets_were_live") != "StoreFull":
+            out.append(f"{name}: the store was never full, so this proved nothing")
+
+
+def redis_outage(r: dict[str, Any], out: Problems) -> None:
+    only_outcome("redis_outage", "hook_counts", {"completed": 50})(r, out)
+    if r.get("redeemed_before_outage") != 50 or not r.get("connections_refused"):
+        out.append("redis_outage: Redis was not down as the uploads ended, so this proved nothing")
+
+
+def redis_lost_replies(r: dict[str, Any], out: Problems) -> None:
+    only_outcome("redis_lost_replies", "first_claims", {"claimed": 200})(r, out)
+    if not r.get("replies_lost"):
+        out.append("redis_lost_replies: no reply was lost, so this proved nothing")
+
+
+def stuck_sink(r: dict[str, Any], out: Problems) -> None:
+    only_outcome("stuck_sink", "stuck_outcomes", {"sink_failed": 4})(r, out)
+    only_outcome("stuck_sink", "honest_outcome", {"completed": 1})(r, out)
+
+
+def shutdown_mid_upload(r: dict[str, Any], out: Problems) -> None:
+    for n in (1, 20):
+        for to in ("backend", "memory"):
+            part = r.get(f"{to}_{n}") or {}
+            name = f"shutdown_mid_upload.{to}_{n}"
+            only_outcome(name, "status_before", {"redeemed": n})(part, out)
+            only_outcome(name, "status_after_restart", {"abandoned": n})(part, out)
 
 
 SPECIFIC: dict[str, Callable[[dict[str, Any], Problems], None]] = {
@@ -383,10 +410,11 @@ SPECIFIC: dict[str, Callable[[dict[str, Any], Problems], None]] = {
     "raw_uploads": raw_uploads,
     "bearer_auth": bearer_auth,
     "bearer_resource": bearer_resource,
-    "redis_outage": only_outcome("redis_outage", "hook_counts", {"completed": 50}),
-    "redis_lost_replies": only_outcome("redis_lost_replies", "first_claims", {"claimed": 200}),
+    "redis_outage": redis_outage,
+    "redis_lost_replies": redis_lost_replies,
     "expired_tickets_fill_store": expired_tickets_fill_store,
-    "stuck_sink": only_outcome("stuck_sink", "stuck_outcomes", {"sink_failed": 4}),
+    "stuck_sink": stuck_sink,
+    "shutdown_mid_upload": shutdown_mid_upload,
     "long_filenames": only_outcome("long_filenames", "upload_outcomes", {"completed": 20}),
     "headless_flow": all_flows_passed(
         "headless_flow", ("good", "early_retry", "proof_mismatch", "wrong_token")
