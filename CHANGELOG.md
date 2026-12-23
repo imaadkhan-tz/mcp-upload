@@ -11,6 +11,8 @@ Found by testing with Claude, as a connector added by its URL.
 - The guide says how to serve the official SDK
   [on a public host name](guide/deploying.md#what-to-supply). By default it refuses every
   request there with 421.
+- The example tools in the README and guide tell the model that the link opens in a browser.
+  Without that, Claude wasn't sure it did.
 
 ## 1.4.0 (2026-12-23)
 

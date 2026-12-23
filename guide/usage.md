@@ -96,7 +96,8 @@ attach(mcp, gateway)  # serves GET and POST /upload/{ticket}
 
 @mcp.tool()
 async def request_upload() -> AwaitingUpload:
-    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes."""
+    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes. The
+    user can open it in a browser and choose the file there."""
     issued = await gateway.issue("reports", caller="request_upload")
     return gateway.describe(issued)
 
@@ -223,7 +224,7 @@ the file is in. Your message then starts with "No file has arrived yet.", or the
 says that the file is still arriving. Before 1.1.0 it returned `issued` there. One ticket
 is minted however many rounds it takes. This needs a client that supports URL-mode
 elicitation. The official SDK's `Client` does, and so does Claude
-[in chats and some other places](https://claude.com/docs/connectors/building/elicitation.md).
+[in chats and some other places](https://claude.com/docs/connectors/building/elicitation).
 The plain `request_upload` tool above works regardless.
 
 The ask can declare the file first, as `files/authorizeUpload` does:
