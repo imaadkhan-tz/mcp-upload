@@ -168,8 +168,23 @@ taken from the ticket's accept list when that names exactly one type. The defaul
 A `GET` on the upload URL renders a plain form that posts back to the same URL, and
 that alone works in any browser, scripts on or off. Where scripts run, a short inline
 script adds drag and drop onto the page, a progress bar while the file is sent, and
-the outcome (or the error code and its details) shown in place. It sends the same form
-body with `XMLHttpRequest`, since fetch reports no upload progress, and asks for JSON.
+the outcome shown in place, with a sentence and the code for an error. It sends the same
+form body with `XMLHttpRequest`, since fetch reports no upload progress, and asks for JSON.
+
+The script checks the file's size, type and number, and that it can still be read, before
+it sends anything, so a wrong file doesn't use up the link. When an upload fails, or its answer gets lost, it asks the
+server for the state of the link with a `GET` that accepts only `application/json`. If the
+link still works, the person can try again on the same page. If the file arrived after all,
+the page says so. The answer never has the file's name, size or digest:
+
+| `status` | Meaning |
+|---|---|
+| `issued` | The link still works |
+| `redeemed` | It was used, and the server has no result yet |
+| `completed` | The file arrived |
+| `failed` | The upload failed. `error` has [the code](ticket.md#what-the-endpoint-refuses-and-when) |
+| `expired` | It ran out before it was used |
+| `unknown` | No such link, with HTTP 404. The others come with 200 |
 
 The page's Content-Security-Policy stays `default-src 'none'` and admits that script by
 a nonce minted for each response (`script-src 'nonce-...'`), plus `connect-src 'self'`

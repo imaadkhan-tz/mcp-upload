@@ -10,8 +10,9 @@ The upload endpoint takes no session, header or OAuth token. The ticket is the
 authorization. That is safe only because the ticket is 256 bits from the OS CSPRNG,
 stored only as its SHA-256 so a copy of the store yields nothing usable, valid for
 one redemption enforced atomically in the store, expiring in minutes, bound to a
-destination the server author chose, and useless for reading anything back (a `GET`
-on the URL renders an upload form, never a file). Remove any one of those and it is
+destination the server author chose, and useless for reading the file back (a `GET`
+on the URL renders an upload form, or says whether the link was used and how that ended,
+and nothing about the file). Remove any one of those and it is
 a hole. Reusing the caller's session token here would be worse: the model often
 cannot supply one, and sending a broad long-lived credential to a second origin
 widens the blast radius when it leaks.

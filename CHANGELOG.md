@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+The upload page, tested in Chrome, Firefox and WebKit behind nginx and Caddy.
+
+- **Fixed: a wrong file used up the link.** Dropping two files, or picking one of the wrong
+  type or slightly over the limit, failed only after the ticket was spent. In WebKit so did
+  a file saved again after it was chosen. The page now checks before it sends.
+- **Fixed: the page said an upload had failed when it had not.** If a proxy gave up waiting
+  for the answer, the page showed "HTTP 504" while the file arrived. After any failure it
+  now asks the server what became of the link.
+- **Fixed: the form went away after failures that leave the link usable**, such as a busy
+  server or a proxy's own size limit. The person can now try again on the same page.
+- The page explains errors in a sentence, and asks before you leave it mid-upload. A used
+  link says how its upload ended.
+- **Added:** a `GET` on the upload URL that accepts only `application/json` returns the
+  link's state. It says nothing about the file.
+- The guide has the [settings nginx needs](guide/deploying.md#what-to-supply).
+
 ## 1.3.0 (2026-12-23)
 
 Reliability fixes for when the store, a sink or the server itself fails mid-upload, and a

@@ -33,6 +33,19 @@ What the library cannot do for you.
   backend credential goes if one is needed. It stays in memory and is never logged or
   returned. A sink runs in the server's event loop: anything blocking belongs in a
   thread, as the filesystem sink does.
+- **A proxy that lets uploads through.** nginx refuses bodies over 1 MB unless told
+  otherwise. It also saves each upload to its own disk before the gateway sees any of it,
+  so the gateway can't refuse one early or notice a slow client. Set this for the upload
+  path:
+
+  ```nginx
+  client_max_body_size 0;         # no limit here, so set max_size on every destination
+  proxy_request_buffering off;    # pass the bytes on as they arrive
+  proxy_http_version 1.1;
+  proxy_read_timeout 90s;         # longer than the destination's timeout
+  ```
+
+  Caddy needs no settings for this.
 - **Shutdown.** Call `await gateway.aclose()` when the server stops, then the store's
   `aclose()` if it has one. It waits up to 15 seconds for uploads to end and be recorded.
   Set a limit on how long the server waits for uploads, such as uvicorn's
