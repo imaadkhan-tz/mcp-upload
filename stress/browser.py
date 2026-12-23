@@ -211,6 +211,7 @@ async def upload(bench: Bench, person: Person) -> list[tuple[str, str]]:
         ("[]", str(person.asked)),
         ("name: report.bin", said),
         (f"size: {5 * MB}", said),
+        ("go back to the app that gave you the link", said),
         ("completed", await bench.record(record)),
         ("has been used, and the file arrived", await person.says()),
     ]
@@ -318,7 +319,10 @@ async def proxy_gives_up(bench: Bench, person: Person) -> list[tuple[str, str]]:
     waiting = await person.wait_for("Waiting")
     return [
         ("Waiting for the server to confirm", waiting),
-        ("Upload complete A file has arrived", await person.wait_for("Upload complete")),
+        (
+            "Upload complete A file has arrived through this link. You can close this page",
+            await person.wait_for("Upload complete"),
+        ),
         ("completed", await bench.record(record)),
     ]
 

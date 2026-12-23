@@ -91,6 +91,7 @@ async def test_form_still_posts_without_scripts(
     )
     assert response.status_code == 200
     assert "Upload complete" in response.text
+    assert "You can close this page and go back to the app that gave you the link." in response.text
 
 
 async def test_what_the_script_sends_gets_json(

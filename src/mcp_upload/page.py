@@ -54,6 +54,8 @@ EXPLAIN = {
     "HTTP 413": "A server on the way refused the file as too large.",
 }
 _UNEXPLAINED = "Something went wrong on the server."
+#: Shown once the file is in. The app that asked can't tell that the page is done.
+_GO_BACK = "You can close this page and go back to the app that gave you the link."
 
 # Progressive enhancement for the form above it. It sends the same multipart body the
 # form would, with XMLHttpRequest because fetch reports no upload progress, and asks
@@ -63,7 +65,8 @@ _UNEXPLAINED = "Something went wrong on the server."
 # A failed request doesn't say what became of the upload: a proxy can give up waiting
 # for one that succeeds, and a refusal sent while the file is still going out can get
 # lost. So after any failure the script asks the server about the link.
-_SCRIPT = """(function () {
+_SCRIPT = (
+    """(function () {
   var form = document.getElementById("upload");
   if (!form || !window.XMLHttpRequest || !window.FormData) return;
   var explain = __EXPLAIN__;
@@ -95,6 +98,12 @@ _SCRIPT = """(function () {
     document.querySelector("h1").textContent = title;
     document.getElementById("limits").textContent = "";
     note.textContent = "";
+  }
+  function complete(content) {
+    var all = element("div");
+    all.appendChild(content);
+    all.appendChild(element("p", __GO_BACK__));
+    finish("Upload complete", all);
   }
   function reason(code) {
     if (code === "connection") return explain[code];
@@ -176,7 +185,8 @@ _SCRIPT = """(function () {
         retry("Upload failed. " + reason(code) + " This link still works, so you can try again.");
       } else if (link.status === "completed") {
         // Another tab may have sent it, so don't call it this file.
-        finish(answered ? "Link already used" : "Upload complete", element("p", used));
+        if (answered) finish("Link already used", element("p", used));
+        else complete(element("p", used));
       } else if (
         ["failed", "expired", "unknown"].indexOf(link.status) >= 0 ||
         (link.status === "redeemed" && answered && code !== "ticket_used")
@@ -254,7 +264,7 @@ _SCRIPT = """(function () {
         row(list, "name", file.name || "");
         row(list, "size", file.size || 0);
         row(list, "sha-256 (base64url)", (file.digest || {}).value || "");
-        finish("Upload complete", list);
+        complete(list);
       } else {
         var answered = body.status === "failed" && !!body.error;
         failed(answered ? body.error : "HTTP " + request.status, answered);
@@ -270,8 +280,9 @@ _SCRIPT = """(function () {
     note.textContent = "Sending.";
     request.send(data);
   }
-})();""".replace("__EXPLAIN__", json.dumps(EXPLAIN)).replace(
-    "__UNEXPLAINED__", json.dumps(_UNEXPLAINED)
+})();""".replace("__EXPLAIN__", json.dumps(EXPLAIN))
+    .replace("__UNEXPLAINED__", json.dumps(_UNEXPLAINED))
+    .replace("__GO_BACK__", json.dumps(_GO_BACK))
 )
 
 
@@ -326,8 +337,9 @@ def message(title: str, text: str) -> str:
 
 
 def result(title: str, rows: list[tuple[str, str]]) -> str:
+    """The page after an upload that arrived."""
     items = "".join(f"<li>{escape(k)}: <code>{escape(v)}</code></li>" for k, v in rows)
-    return _document(title, f"<h1>{escape(title)}</h1><ul>{items}</ul>")
+    return _document(title, f"<h1>{escape(title)}</h1><ul>{items}</ul><p>{_GO_BACK}</p>")
 
 
 def _human(n: int) -> str:

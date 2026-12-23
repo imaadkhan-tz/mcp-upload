@@ -96,7 +96,8 @@ attach(mcp, gateway)  # serves GET and POST /upload/{ticket}
 
 @mcp.tool()
 async def request_upload() -> AwaitingUpload:
-    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes."""
+    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes. The
+    user can open it in a browser and choose the file there."""
     issued = await gateway.issue("reports", caller="request_upload")
     return gateway.describe(issued)
 
@@ -111,6 +112,9 @@ app = mcp.streamable_http_app()
 
 With FastMCP the only differences are `from fastmcp import FastMCP`,
 `from mcp_upload.adapters.fastmcp import attach`, and `app = mcp.http_app()`.
+
+On a public host name the official SDK needs
+[one more setting](deploying.md#what-to-supply), or it refuses every request with 421.
 
 `request_upload` returns this, shaped like the transfer descriptor in the MCP file
 transfer proposal (SEP-2631), so a server built on this library reads the same on the
@@ -215,11 +219,13 @@ async def request_upload_interactive(ctx: Context) -> UploadStatus | InputRequir
 The first round mints the ticket and returns the elicitation. The retry reports the
 record: `completed` with the file's measured size and digest, why it failed, or
 `declined` or `cancelled` if the user refused. If the client retries before the upload
-has finished, the tool returns the same request again for the same ticket, so the
-client can keep asking until the file is in. Before 1.1.0 it returned `issued` there.
-One ticket is minted however many rounds it takes. This needs a client that supports
-URL-mode elicitation. The official SDK's `Client` does, most chat hosts do not yet,
-and the plain `request_upload` tool above works regardless.
+has finished, the tool asks again for the same ticket, so the client can keep asking until
+the file is in. Your message then starts with "No file has arrived yet.", or the request
+says that the file is still arriving. Before 1.1.0 it returned `issued` there. One ticket
+is minted however many rounds it takes. This needs a client that supports URL-mode
+elicitation. The official SDK's `Client` does, and so does Claude
+[in chats and some other places](https://claude.com/docs/connectors/building/elicitation).
+The plain `request_upload` tool above works regardless.
 
 The ask can declare the file first, as `files/authorizeUpload` does:
 

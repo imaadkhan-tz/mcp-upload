@@ -282,6 +282,43 @@ async def test_an_early_retry_while_bytes_arrive_is_asked_again(
     assert store.puts == 1
 
 
+async def test_asking_again_says_what_is_missing(
+    gateway: UploadGateway, store: CountingStore
+) -> None:
+    # A person who continues too early sees the next request in place of the first. If
+    # the two read the same, nothing tells them that no file arrived.
+    server = MCPServer("headless-test")
+
+    async def fetch_report(ctx: Context[Any, Any]) -> UploadStatus | InputRequiredResult:
+        return await ask_for_upload(ctx, gateway, "files", message="Send the Q3 report.")
+
+    server.tool()(fetch_report)
+
+    async def ask(session: Any, state: str | None = None) -> tuple[str, InputRequiredResult]:
+        answers = {"upload": ElicitResult(action="accept")} if state else None
+        result = await session.call_tool(
+            "fetch_report", input_responses=answers, request_state=state, allow_input_required=True
+        )
+        assert isinstance(result, InputRequiredResult)
+        assert result.input_requests is not None
+        params: Any = result.input_requests["upload"].params
+        return params.message, result
+
+    async with Client(server) as client:
+        message, first = await ask(client.session)
+        assert message == "Send the Q3 report."
+        for _ in range(2):
+            message, _again = await ask(client.session, first.request_state)
+            assert message == "No file has arrived yet. Send the Q3 report."
+        record_id = upload_targets(first)["upload"]["file"]["uri"].rsplit("/", 1)[1]
+        await store.redeem(store._by_id[record_id].ticket_hash, gateway._clock())
+        message, _again = await ask(client.session, first.request_state)
+    assert message == (
+        "The file is still arriving. Wait until the page says the upload is complete, "
+        "then continue."
+    )
+
+
 @pytest.mark.parametrize(
     "proof",
     [

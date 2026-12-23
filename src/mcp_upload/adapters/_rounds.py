@@ -46,6 +46,13 @@ INPUT_KEY = "upload"
 
 DEFAULT_MESSAGE = "A file is needed. Open the link to upload it."
 
+# What a person reads when they continued too early. The same words as before would leave
+# them with an identical request and no idea why.
+_NOT_YET = "No file has arrived yet. "
+_ARRIVING = (
+    "The file is still arriving. Wait until the page says the upload is complete, then continue."
+)
+
 # The request state is the record id, and on a gateway whose URLs carry the ticket, a
 # dot and the ticket. A ticket is base64url, so it never contains a dot.
 _STATE = re.compile(r"^(up_[A-Za-z0-9_-]{1,64})(?:\.([A-Za-z0-9_-]{1,128}))?$")
@@ -90,7 +97,8 @@ async def ask_for_upload(
     On a retry it reports the record. While the upload has not finished (the ticket
     is unused, or bytes are still arriving) and the client did not decline or cancel,
     it returns the same request again for the same ticket, so a client that retries
-    early is asked again rather than told ``issued``. ``declined`` or ``cancelled``
+    early is asked again rather than told ``issued``. The message then says that no file
+    has arrived yet, or that it is still arriving. ``declined`` or ``cancelled``
     report a refusal before any upload. Otherwise it returns the record's status:
     ``completed`` with the file's measured size and digest, or why it failed.
 
@@ -146,6 +154,7 @@ async def ask_for_upload(
         # same ticket. The record decides this, whatever proof the client sent.
         again = await gateway.resume(record_id, secret, owner=owner)
         if again is not None:
+            message = _ARRIVING if state == "redeemed" else _NOT_YET + message
             return _ask(gateway, again, message, name=name, media_type=media_type, raw=raw)
         return status
     if state in ("completed", "claimed"):

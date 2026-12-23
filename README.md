@@ -52,7 +52,8 @@ attach(mcp, gateway)  # serves GET and POST /upload/{ticket}
 
 @mcp.tool()
 async def request_upload() -> AwaitingUpload:
-    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes."""
+    """Ask for a report. Returns a single-use upload URL valid for fifteen minutes. The
+    user can open it in a browser and choose the file there."""
     issued = await gateway.issue("reports", owner=current_user())
     return gateway.describe(issued)
 
