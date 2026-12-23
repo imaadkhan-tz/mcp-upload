@@ -16,8 +16,8 @@ The latest release on PyPI. Fixes are not backported.
 By default the upload endpoint is protected by the ticket alone. That is safe because
 the ticket is 256 bits from the operating system's random source, stored only as its
 SHA-256, accepted exactly once (enforced atomically in the store), expiring in minutes,
-bound to one destination the server author registered, and useless for reading
-anything back.
+bound to one destination the server author registered, and useless for reading the
+file back. It tells its holder only whether it was used and how that ended.
 
 A gateway built with `authenticate` also requires a bearer token, checked by the
 server author's verifier before the record is looked up or the ticket spent. With

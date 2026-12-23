@@ -20,7 +20,8 @@ The order of operations on a POST is the whole design:
 By default the endpoint asks for no session, header or OAuth token. The ticket is the
 authorization. That is safe only because the ticket is 256 bits of CSPRNG entropy,
 stored as a hash, valid for one redemption enforced atomically, expiring in minutes,
-bound to a destination the server author chose, and useless for reading anything back.
+bound to a destination the server author chose, and useless for reading the file back. It
+tells its holder only whether it was used and how that ended.
 
 A gateway built with an ``authenticate`` function also requires a bearer token, checked
 before step 2 so a refused request learns nothing about the record and spends nothing.
@@ -663,13 +664,22 @@ class UploadGateway:
         # the ticket is still redeemable, so a stale link says so instead of failing
         # after the user picked a file.
         record = await self._store.get_by_hash(hash_secret(secret))
-        now = self._clock()
+        known = {"status": "unknown"} if record is None else _link_state(self.status_of(record))
+        if _wants_json(request):
+            return _json(known, 404 if record is None else 200)
         if record is None:
             return _html(page.message("Unknown upload link", "This link is not valid."), 404)
-        if record.status is not Status.ISSUED:
-            return _html(page.message("Link already used", "This link has been used."), 410)
-        if record.expired(now):
+        if known["status"] == "expired":
             return _html(page.message("Link expired", "Ask for a new upload link."), 410)
+        if known["status"] != "issued":
+            if known["status"] == "completed":
+                text = "This link has been used, and the file arrived."
+            elif known["status"] == "failed":
+                why = page.explain(known.get("error", "internal"))
+                text = f"This link has been used, but the upload failed. {why} Ask for a new link."
+            else:
+                text = "This link has been used. The server has no result for the upload yet."
+            return _html(page.message("Link already used", text), 410)
         # A fresh nonce per response lets the page's one inline script run while the
         # policy still refuses every other script, inline or external.
         nonce = secrets.token_urlsafe(18)
@@ -1101,7 +1111,7 @@ class UploadGateway:
         if challenge is not None:
             headers["WWW-Authenticate"] = challenge
         if _wants_html(request):
-            response = _html(page.message("Upload failed", code.replace("_", " ")), http_status)
+            response = _html(page.message("Upload failed", page.explain(code)), http_status)
             if challenge is not None:
                 response.headers["WWW-Authenticate"] = challenge
             return response
@@ -1675,6 +1685,20 @@ def _html(body: str, status: int, csp: str = _POLICY) -> Response:
 def _wants_html(request: Request) -> bool:
     accept = request.headers.get("accept", "")
     return "text/html" in accept and "application/json" not in accept.split(",")[0]
+
+
+def _wants_json(request: Request) -> bool:
+    accept = request.headers.get("accept", "")
+    return "application/json" in accept and "text/html" not in accept
+
+
+def _link_state(status: UploadStatus) -> dict[str, str]:
+    """What a link's holder may read back: whether it was used and how that ended.
+    Nothing about the file, or a leaked link would say what was sent."""
+    state = {"status": "completed" if status["status"] == "claimed" else status["status"]}
+    if "error" in status:
+        state["error"] = status["error"]
+    return state
 
 
 def _iso(when: datetime) -> str:

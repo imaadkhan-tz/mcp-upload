@@ -83,6 +83,13 @@ jobs:
             uv run --no-sync python stress/check.py --files-flow "stress-results/files_$kind.json" || failed=1
           done
           exit $failed
+      - name: Upload page in browsers
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p stress-results
+          uv run --no-sync --with playwright==1.66.1 playwright install --with-deps chromium firefox webkit
+          uv run --no-sync --with playwright==1.66.1 python stress/browser.py | tee stress-results/browser.txt
+          exit "${PIPESTATUS[0]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -82,6 +82,19 @@ for example `--only header_bomb,claim_race`. The Redis scenarios, such as
 one is reachable there, and says so in its result otherwise. `sqlite_migration` needs an older tree in
 `--old-src` and reports itself unsupported without one.
 
+### The upload page in browsers
+
+`stress/browser.py` runs the upload page's script in Chromium, Firefox and WebKit, which
+the unit tests don't. It uses the page as a person would, through a cut connection, a proxy
+that gives up waiting and files the link refuses, and compares what the page says with the
+record. It runs once a day with the rest of the harness. WebKit is Safari's engine, not
+Safari itself.
+
+```
+uv run --extra dev --with playwright playwright install chromium firefox webkit
+uv run --extra dev --with playwright python stress/browser.py
+```
+
 ### Comparing two versions
 
 `--src` picks which copy of the library the gateway imports, so the same harness runs
