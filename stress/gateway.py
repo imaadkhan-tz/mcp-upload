@@ -6,8 +6,9 @@ counts completion hook calls (``--hook``), and one that reports what a function
 destination (``--sink``) committed.
 
 With ``--sink memory`` the ``files`` destination is an in-process function that hashes
-what it reads and commits only on a normal end. With ``--sink filesystem`` it is the
-library's filesystem sink, writing to ``--sink-dir`` with the record id as the name.
+what it reads and commits only on a normal end, and hangs after its first chunk of a file
+named ``stuck.bin``. With ``--sink filesystem`` it is the library's filesystem sink,
+writing to ``--sink-dir`` under names made from ``--sink-template``.
 
 ``--auth ticket_bearer`` requires a bearer token as well as the ticket, and ``--auth
 bearer`` makes the token the only credential. Tokens are ``tok.<user>.<mac>``, where the
@@ -23,12 +24,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import inspect
 import os
 import tempfile
 from collections import Counter
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -91,6 +94,8 @@ class MemorySink:
             async for chunk in upload:
                 digest.update(chunk)
                 size += len(chunk)
+                if upload.filename == "stuck.bin":
+                    await asyncio.Event().wait()
         except UploadAborted as exc:
             self.aborted[exc.code] += 1
             raise
@@ -127,7 +132,7 @@ def build(args: argparse.Namespace) -> Starlette:
         from mcp_upload.sinks import filesystem
 
         directory = args.sink_dir or tempfile.mkdtemp()
-        sink = filesystem(directory, name_template="{id}")
+        sink = filesystem(directory, name_template=args.sink_template)
 
         def sink_stats() -> dict[str, Any]:
             return directory_stats(directory)
@@ -155,13 +160,27 @@ def build(args: argparse.Namespace) -> Starlette:
     redis_options: dict[str, bool] = {}
     if args.store == "sqlite":
         path = args.db or os.path.join(tempfile.mkdtemp(), "tickets.db")
-        store: Any = SqliteStore(path)
+        store: Any = SqliteStore(path, max_records=args.max_records or 100_000)
     elif args.store == "redis":
         from redis.asyncio import BlockingConnectionPool, Redis
 
         from mcp_upload.redis_store import RedisStore
 
-        if args.redis_pool == "blocking":
+        if args.redis_pool == "retrying":
+            # What guide/ticket.md shows since 1.3.0.
+            from redis.asyncio.retry import Retry
+            from redis.backoff import ExponentialBackoff
+            from redis.exceptions import ConnectionError, TimeoutError
+
+            client = Redis(
+                connection_pool=BlockingConnectionPool.from_url(
+                    args.redis_url,
+                    max_connections=args.redis_max_connections,
+                    retry=Retry(ExponentialBackoff(cap=1, base=0.05), 5),
+                    retry_on_error=[ConnectionError, TimeoutError],
+                )
+            )
+        elif args.redis_pool == "blocking":
             # Waits for a free connection. The default pool of redis-py 6 and later
             # raises MaxConnectionsError past 100 connections instead.
             client = Redis(
@@ -178,7 +197,7 @@ def build(args: argparse.Namespace) -> Starlette:
                 redis_options[name] = True
         store = RedisStore(client, prefix=args.prefix, **redis_options)
     else:
-        store = MemoryStore(max_records=1_000_000)
+        store = MemoryStore(max_records=args.max_records or 1_000_000)
     hooks: Counter[str] = Counter()
 
     async def on_complete(record: Any) -> None:
@@ -248,6 +267,8 @@ def build(args: argparse.Namespace) -> Starlette:
             issued = await gateway.issue(body.get("destination", "files"), **kwargs)
         except (ValueError, LookupError) as exc:
             return JSONResponse({"refused": type(exc).__name__, "detail": str(exc)}, 400)
+        except mcp_upload.StoreFull as exc:
+            return JSONResponse({"refused": "StoreFull", "detail": str(exc)}, 503)
         record = issued.record
         return JSONResponse(
             {
@@ -265,13 +286,17 @@ def build(args: argparse.Namespace) -> Starlette:
             if "owner" not in status_params:
                 return unsupported("owner")
             kwargs["owner"] = request.query_params["owner"]
+        if "anonymous" in request.query_params:  # a caller the server could not identify
+            kwargs["owner"] = None
         return JSONResponse(dict(await gateway.status(request.path_params["id"], **kwargs)))
 
     async def claim(request: Request) -> JSONResponse:
         if not caps["claim"]:
             return unsupported("claim")
         # Left out when the caller names nobody: since 1.3.0 None is an unknown user.
-        kwargs = {k: v for k, v in request.query_params.items() if k == "owner"}
+        kwargs: dict[str, Any] = {k: v for k, v in request.query_params.items() if k == "owner"}
+        if "anonymous" in request.query_params:
+            kwargs["owner"] = None
         try:
             file = await gateway.claim(request.path_params["id"], **kwargs)
         except mcp_upload.ClaimRefused as exc:
@@ -294,7 +319,15 @@ def build(args: argparse.Namespace) -> Starlette:
             return unsupported("sink")
         return JSONResponse(sink_stats())
 
+    @contextlib.asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        yield
+        await gateway.aclose()
+        if hasattr(store, "aclose"):
+            await store.aclose()
+
     return Starlette(
+        lifespan=lifespan,
         routes=[
             *gateway.routes(),
             Route("/_issue", issue, methods=["POST"]),
@@ -304,7 +337,7 @@ def build(args: argparse.Namespace) -> Starlette:
             Route("/_version", version),
             Route("/_hooks", hook_counts),
             Route("/_sink_stats", sink_report),
-        ]
+        ],
     )
 
 
@@ -322,9 +355,9 @@ def main() -> None:
     parser.add_argument("--prefix", default="mcp_upload_stress", help="RedisStore key prefix")
     parser.add_argument(
         "--redis-pool",
-        choices=["blocking", "default"],
+        choices=["blocking", "retrying", "default"],
         default="blocking",
-        help="a BlockingConnectionPool, or Redis.from_url as the README shows",
+        help="a BlockingConnectionPool, the same with retries, or Redis.from_url",
     )
     parser.add_argument("--redis-max-connections", type=int, default=64)
     parser.add_argument(
@@ -337,6 +370,11 @@ def main() -> None:
     parser.add_argument("--hook-delay", type=float, default=0.0, help="seconds the hook sleeps")
     parser.add_argument("--sink", choices=["memory", "filesystem"], default=None)
     parser.add_argument("--sink-dir", default=None, help="directory for --sink filesystem")
+    parser.add_argument("--sink-template", default="{id}", help="name_template for it")
+    parser.add_argument("--max-records", type=int, default=None, help="the store's record cap")
+    parser.add_argument(
+        "--graceful-timeout", type=int, default=None, help="seconds uvicorn waits on SIGTERM"
+    )
     parser.add_argument("--raw-uploads", action="store_true")
     parser.add_argument(
         "--auth",
@@ -345,7 +383,14 @@ def main() -> None:
         help="what an upload needs: the ticket, the ticket and a token, or a token only",
     )
     args = parser.parse_args()
-    uvicorn.run(build(args), host="127.0.0.1", port=args.port, log_level="warning", backlog=4096)
+    uvicorn.run(
+        build(args),
+        host="127.0.0.1",
+        port=args.port,
+        log_level="warning",
+        backlog=4096,
+        timeout_graceful_shutdown=args.graceful_timeout,
+    )
 
 
 if __name__ == "__main__":

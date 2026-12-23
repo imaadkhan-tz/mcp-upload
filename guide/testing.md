@@ -20,6 +20,9 @@ on one machine:
 | Another user cannot see or claim your file | 50 lookups by another user, and their claims | 0 leaks, no claim won |
 | A ticket is redeemed once and a file is claimed once | 100 simultaneous posts of one ticket to two gateway processes sharing one Redis, and concurrent claims | One winner each |
 | A crashed upload still gets an answer | A gateway killed mid-upload, with `upload_timeout` set to 2 s | `abandoned` 33 s after the upload began. It takes `upload_timeout` plus 30 s, so about an hour with the default |
+| A finished upload is recorded even if the store is down | Redis gone for 5 s as 50 uploads end | 50 recorded, 50 `on_complete` calls |
+| A lost Redis reply refuses nobody | 200 uploads and claims with one script reply in ten lost | 200 completed, 200 claimed once |
+| A sink that hangs gives its slot back | 4 stuck sinks filling a cap of 4, `timeout` 2 s | The next upload got in after 1.5 s |
 | The files extension works end to end | 50 concurrent good flows, plus several files per call, 8 second calls at once, altered bytes, missing bytes, changed arguments and clients without the extension | 130 of 130 on each framework, with PUT and with form uploads |
 | SEP-2631 works end to end | 50 concurrent good flows, plus mismatched, oversize, repeated and other-owner flows | 90 of 90 on each framework |
 
@@ -51,7 +54,8 @@ as separate processes over real sockets, and the gateway's memory is sampled fro
 outside. It covers sustained throughput, hundreds of concurrent uploads, slow clients,
 oversized part headers, epilogues, bursts past the concurrency cap, a mixed run
 with failing clients and a flaky backend, uploads into function and filesystem sinks,
-raw-body uploads, bearer tokens on uploads, headless MCP flows and destination choice,
+raw-body uploads, a Redis that goes away or loses replies, a full store, stuck sinks,
+shutdown mid-upload, bearer tokens on uploads, headless MCP flows and destination choice,
 and it writes JSON so two versions can be compared:
 
 ```
@@ -73,7 +77,7 @@ machine.
 
 Each scenario is a function in `stress/run.py`, and `--only` runs some of them by name,
 for example `--only header_bomb,claim_race`. The Redis scenarios, such as
-`redis_two_replicas` and `store_backed_uploads`, need a real Redis at `--redis-url`
+`redis_two_replicas` and `redis_outage`, need a real Redis at `--redis-url`
 (`redis://localhost:56379/0` by default). `bearer_auth` runs its Redis race only when
 one is reachable there, and says so in its result otherwise. `sqlite_migration` needs an older tree in
 `--old-src` and reports itself unsupported without one.

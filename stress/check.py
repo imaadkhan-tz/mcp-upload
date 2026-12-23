@@ -40,6 +40,14 @@ MUST_BE_ZERO = (
     "owner_after_refusal_wrong_bytes",
     "landed_elsewhere_or_wrong_bytes",
     "commits_to_destinations_not_offered",
+    "anonymous_status_leaks",
+    "anonymous_claim_wins",
+    "stored_but_not_recorded",
+    "sole_uploader_refused",
+    "sole_claimer_refused",
+    "second_claim_wins",
+    "refused_after_they_expired",
+    "still_redeemed_after_shutdown",
 )
 MUST_BE_TRUE = (
     "integrity_ok",
@@ -340,6 +348,23 @@ def all_flows_passed(
     return check
 
 
+def only_outcome(
+    name: str, key: str, want: dict[str, int]
+) -> Callable[[dict[str, Any], Problems], None]:
+    def check(r: dict[str, Any], out: Problems) -> None:
+        if r.get(key) != want:
+            out.append(f"{name}.{key} = {r.get(key)!r}, expected {want!r}")
+
+    return check
+
+
+def expired_tickets_fill_store(r: dict[str, Any], out: Problems) -> None:
+    for store in ("memory", "sqlite"):
+        only_outcome(f"expired_tickets_fill_store.{store}", "upload_outcomes", {"completed": 50})(
+            r.get(store) or {}, out
+        )
+
+
 SPECIFIC: dict[str, Callable[[dict[str, Any], Problems], None]] = {
     "header_bomb": header_bomb,
     "header_bomb_under_load": header_bomb_under_load,
@@ -358,6 +383,11 @@ SPECIFIC: dict[str, Callable[[dict[str, Any], Problems], None]] = {
     "raw_uploads": raw_uploads,
     "bearer_auth": bearer_auth,
     "bearer_resource": bearer_resource,
+    "redis_outage": only_outcome("redis_outage", "hook_counts", {"completed": 50}),
+    "redis_lost_replies": only_outcome("redis_lost_replies", "first_claims", {"claimed": 200}),
+    "expired_tickets_fill_store": expired_tickets_fill_store,
+    "stuck_sink": only_outcome("stuck_sink", "stuck_outcomes", {"sink_failed": 4}),
+    "long_filenames": only_outcome("long_filenames", "upload_outcomes", {"completed": 20}),
     "headless_flow": all_flows_passed(
         "headless_flow", ("good", "early_retry", "proof_mismatch", "wrong_token")
     ),
