@@ -578,7 +578,7 @@ async def test_backend_rejection_is_mapped_not_echoed(
         "error": "upstream_rejected",
         "id": issued.record.id,
     }
-    assert "ok" not in response.text
+    assert "backend internals" not in response.text
     record = await gateway.status(issued.record.id)
     assert record["status"] == "failed"
     assert record["error"] == "upstream_rejected"
