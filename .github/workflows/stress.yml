@@ -75,11 +75,14 @@ jobs:
         run: |
           ulimit -n 10240
           mkdir -p stress-results
-          for form in "" --form; do
-            out="stress-results/files_flow$form.json"
-            uv run --no-sync python stress/files_flow.py $form > "$out" || true
-            uv run --no-sync python stress/check.py --files-flow "$out"
+          # Both kinds of target run before either is judged.
+          uv run --no-sync python stress/files_flow.py > stress-results/files_put.json || true
+          uv run --no-sync python stress/files_flow.py --form > stress-results/files_form.json || true
+          failed=0
+          for kind in put form; do
+            uv run --no-sync python stress/check.py --files-flow "stress-results/files_$kind.json" || failed=1
           done
+          exit $failed
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:

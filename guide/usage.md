@@ -434,9 +434,15 @@ from typing import Annotated
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.request_state import RequestStateSecurity
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
+from mcp_upload import Destination
 from mcp_upload.adapters.mcp import attach
 from mcp_upload.adapters.mcp_files import FileInput, FilesExtension, file_argument
 
+staging = Destination(  # goes in the gateway's Registry
+    name="staging",
+    url="https://api.internal/staging/{id}/{filename}",
+    max_size=50 * 1024 * 1024,
+)
 files = FilesExtension(gateway, state_ttl=timedelta(hours=1))
 server = MCPServer(
     "files",
@@ -445,18 +451,19 @@ server = MCPServer(
 )
 attach(server, gateway)
 
-ReportFile = Annotated[FileInput, file_argument(reports)]
+ReportFile = Annotated[FileInput, file_argument(staging)]
 
 
 @server.tool()
 async def save_report(
     folder: str, file: ReportFile, ctx: Context
 ) -> CallToolResult | InputRequiredResult:
-    received = await files.receive(ctx, "reports", file, owner=current_user())
+    received = await files.receive(ctx, "staging", file, owner=current_user())
     if isinstance(received, InputRequiredResult):
         return received
-    await move_out_of_staging(received[0].record_id, folder)
-    text = f"Saved {received[0].name} to {folder}."
+    [report] = received
+    await move_from_staging(report.record_id, report.name, folder)  # your own code
+    text = f"Saved {report.name} to {folder}."
     return CallToolResult(content=[TextContent(type="text", text=text)])
 ```
 
@@ -467,22 +474,33 @@ async def save_report(
   for each, and on the second call confirms that each one arrived with the declared size
   and digest. It returns `ReceivedFile` values in the order given. `record_id` is the
   `{id}` in the destination's URL, so it says where the bytes are. An empty file is
-  never uploaded, so its `record_id` is `None`.
+  never uploaded, so its `record_id` is `None` and there is nothing to move.
+- **`accept` is held against the declared type.** The gateway doesn't look at the bytes. If
+  your tool needs a certain type, check them on the second call, before you act on them.
 - **Everything above `receive` runs twice**, so do nothing that matters there.
-- **The destination is a staging place.** The bytes arrive before the tool has agreed to
-  anything, and a call that is never finished leaves them there. Move them on the second
-  call, and clear out old ones.
+- **Use a staging destination with `{id}` in its URL.** The bytes arrive before the tool has
+  agreed to anything, and a call that is never finished leaves them there. With `{id}` one
+  upload can't replace another. Move the file on the second call, and clear out old ones.
+- **Ask for nothing else in the same tool.** The extension allows one upload request per
+  call, so a tool that also asks the user a question gets a `RuntimeError` from
+  `receive`. Put the question in the arguments, or in another tool.
+- **`owner`** is required on a gateway with `authenticate=`. Set it on any other too, so
+  that only the user who started the upload can finish it.
 - **`once=True`**, the default, lets one call use the files. A repeat gets -32602 and the
   tool doesn't run again. Pass `once=False` for a tool that is safe to repeat.
 - **`state_ttl` and `RequestStateSecurity(ttl=...)`** have to match. The SDK's default,
   and this library's, is ten minutes. A target works for two thirds of it. A server
   running as more than one process needs a shared key and a shared store.
+- **`max_files`** on `FilesExtension` caps the files in one call, 10 by default.
 
 On FastMCP 4, import from `mcp_upload.adapters.fastmcp_files`, register with
-`mcp.add_extension(files)`, and return a `ToolResult`.
+`mcp.add_extension(files)`, and return a `ToolResult`. A tool that takes files can't run
+as a background task there, because the task doesn't have the call's request.
 
-**With the upload page as well.** Make the argument optional, and a client without the
-extension gets the link instead:
+**With the upload page as well.** Make the argument optional, and say in the tool's
+description to leave it out when no file is attached. Then a client without the
+extension gets the link instead. If a model there fills the argument anyway, the call is
+refused with -32021:
 
 ```python
 @server.tool()
@@ -491,7 +509,7 @@ async def save_report(
 ) -> CallToolResult | InputRequiredResult:
     if file is not None:
         ...  # as above
-    asked = await ask_for_upload(ctx, gateway, "reports", owner=current_user())
+    asked = await ask_for_upload(ctx, gateway, "staging", owner=current_user())
     if isinstance(asked, InputRequiredResult):
         return asked
     ...  # asked["status"], asked["file"]
@@ -503,6 +521,7 @@ such as presigned storage URLs. The gateway doesn't serve them.
 ```python
 from mcp_upload.adapters.mcp_files import Download
 
+files.require_downloads(ctx)  # -32021 for a client that can't take the file
 download = Download(url=signed_url, size=size, media_type="text/csv", name="q3.csv")
 return CallToolResult(
     content=[TextContent(type="text", text="Exported q3.csv.")],
@@ -510,17 +529,22 @@ return CallToolResult(
 )
 ```
 
-`downloads` returns `None` for a client that didn't ask for them. Don't put the URL in
-the content.
+Call `require_downloads` first, before the work. If your tool is still useful without the
+file, leave it out: `downloads` returns `None` for a client that can't take one, and the
+text has to say so. Don't put the URL in the content.
 
 **What Claude needs.** Its [developer page](https://claude.com/docs/connectors/building/files.md)
 has the full list. The parts that touch this library:
 
-- The connector has to be in the Connectors Directory, and Anthropic has to approve the
-  host that takes the files. That includes the gateway's own host, unless uploads there
-  carry the bearer token (`authenticate=`).
-- Claude wants a target to work for 20 minutes, or 75 when a call has several files. Use
-  a `state_ttl` of one hour, or two, and set the gateway's `retention` at least as long.
+- The connector has to be in the Connectors Directory, with at least one file host that
+  Anthropic has approved.
+- A gateway at the same scheme, host and port as the MCP endpoint can take the user's
+  bearer token on uploads (`authenticate=`). A gateway anywhere else can't, because
+  clients refuse to send the token there. Leave `authenticate=` off and get that host
+  approved.
+- Claude wants a target to work for 20 minutes, or 75 when a call has several files. Set
+  `state_ttl` and `RequestStateSecurity(ttl=...)` to one hour, or two. The gateway's
+  `retention`, a day by default, has to be at least as long.
 - Claude sends `application/octet-stream` for a type it doesn't know. Add that to the
   destination's `accept` if you want those files, and check the bytes yourself.
 - Serve targets as raw PUTs with `raw_uploads=True`, or leave it off for form posts.
@@ -714,8 +738,8 @@ result may try to download it through that method and fail. So if your tool's
 callers include hosts that do that, such as some gateways, return the file's metadata
 without the `uri` member. Keep the `uri` only when you know they will not try.
 
-SEP-2631 is a proposal, not part of the specification, and the method name and
-shapes may change before it lands.
+SEP-2631 never became part of the specification. It's closed, so the method name and
+shapes here won't change.
 
 ## Running the example
 

@@ -74,8 +74,9 @@ handling and private-range blocking, and then only mostly.
 the library speaks it. It has the same order as this library, with the tool called
 first. The tool answers with upload targets, the client sends the bytes and calls again.
 The [draft](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md)
-leaves the upload endpoint, the staging, the checks on what arrived and the single use to
-the server, and those are what the gateway does. Claude supports it for connectors from
+leaves the upload endpoint, the size and digest checks and the single use to the server,
+and those are what the gateway does. Staging and checks on the content are your
+backend's. Claude supports it for connectors from
 its directory, and not for
 [custom connectors](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them).
 [Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension)

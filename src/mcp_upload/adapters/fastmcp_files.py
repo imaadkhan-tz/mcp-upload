@@ -19,7 +19,7 @@ The same extension as ``mcp_files``, on FastMCP's own base class::
     async def save_report(
         folder: str, file: ReportFile, ctx: Context
     ) -> ToolResult | InputRequiredResult:
-        received = await files.receive(ctx, "reports", file)
+        received = await files.receive(ctx, "reports", file, owner=current_user())
         if isinstance(received, InputRequiredResult):
             return received
         return ToolResult(content=f"Saved {received[0].name} to {folder}.")

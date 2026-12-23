@@ -106,28 +106,38 @@ from typing import Annotated
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
+from mcp_upload import Destination
 from mcp_upload.adapters.mcp import attach
 from mcp_upload.adapters.mcp_files import FileInput, FilesExtension, file_argument
 
+staging = Destination(  # goes in the gateway's Registry, next to reports
+    name="staging",
+    url="https://api.internal/staging/{id}/{filename}",
+    max_size=50 * 1024 * 1024,
+)
 files = FilesExtension(gateway)
 mcp = MCPServer("example", extensions=[files])
 attach(mcp, gateway)
 
-ReportFile = Annotated[FileInput, file_argument(reports)]
+ReportFile = Annotated[FileInput, file_argument(staging)]
 
 
 @mcp.tool()
 async def save_report(
     folder: str, file: ReportFile, ctx: Context
 ) -> CallToolResult | InputRequiredResult:
-    received = await files.receive(ctx, "reports", file, owner=current_user())
+    received = await files.receive(ctx, "staging", file, owner=current_user())
     if isinstance(received, InputRequiredResult):
         return received  # the client uploads the file, then calls again
-    text = f"Saved {received[0].name} to {folder}."
+    [report] = received
+    await move_from_staging(report.record_id, report.name, folder)  # your own code
+    text = f"Saved {report.name} to {folder}."
     return CallToolResult(content=[TextContent(type="text", text=text)])
 ```
 
-Each `ReceivedFile` has the size and SHA-256 the gateway measured. One tool can take an
+The bytes arrive before the tool has agreed to anything, so they go to a staging place
+of their own, which `{id}` gives each file. Each `ReceivedFile` has the size and SHA-256
+the gateway measured. One tool can take an
 attached file from a client that supports the extension and show the upload page to one
 that doesn't. The
 [usage guide](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension)

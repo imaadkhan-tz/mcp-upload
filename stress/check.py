@@ -445,7 +445,11 @@ def check_flow(which: str, path: Path, out: Problems) -> None:
         entry = scenarios.get(name)
         if not isinstance(entry, dict):
             out.append(f"{which}.{name} missing")
-        elif entry.get("failed") != 0 or entry.get("passed") != entry.get("flows"):
+        elif (
+            not entry.get("flows")
+            or entry.get("failed") != 0
+            or entry.get("passed") != entry.get("flows")
+        ):
             errors = entry.get("errors", [])
             out.append(
                 f"{which}.{name}: {entry.get('passed')}/{entry.get('flows')} passed, "

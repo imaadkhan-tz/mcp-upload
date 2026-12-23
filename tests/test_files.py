@@ -181,13 +181,14 @@ REPORTS = Destination(
     max_size=2000,
     accept=("text/*", "application/pdf"),
 )
+OPEN = Destination(name="reports", url="http://backend.test/open/{id}", max_size=2000)
 EXPORT_URL = "https://storage.example.com/exports/q3.csv?sig=abc"
 
 
 def make_gateway(upstream: Upstream, store: MemoryStore, **options: Any) -> UploadGateway:
     return UploadGateway(
         base_url=BASE,
-        registry=Registry(REPORTS),
+        registry=options.pop("registry", None) or Registry(REPORTS),
         store=store,
         server_name="test",
         http=httpx.AsyncClient(transport=httpx.MockTransport(upstream.handler)),
@@ -268,6 +269,15 @@ def build(framework: str, gateway: UploadGateway, runs: list[Any], options: dict
             expires_at=datetime(2026, 12, 31, 12, 0, tzinfo=UTC),
         )
         return answer("Exported q3.csv.", files.downloads(ctx, [download]))
+
+    @tool("format", str)
+    async def export_or_refuse(ctx, format="csv"):  # type: ignore[no-untyped-def]
+        files.require_downloads(ctx)
+        return answer("Exported.")
+
+    @tool("folder", str)
+    async def broken(ctx, folder="x"):  # type: ignore[no-untyped-def]
+        raise files.tool_error("no such folder")
 
     if framework == "mcp":
         return server.streamable_http_app(json_response=True)
@@ -423,7 +433,8 @@ async def test_a_changed_second_call_is_refused_and_spends_nothing(
     async with serve() as wire:
         state = await wire.upload(call["arguments"], DATA)
         assert refused_state(await wire.call(**{**call, **change}, state=state))
-        assert refused_state(await wire.call(**call, state=state[:40] + "x" + state[41:]))
+        swapped = "y" if state[40] == "x" else "x"
+        assert refused_state(await wire.call(**call, state=state[:40] + swapped + state[41:]))
         assert wire.runs == []
         assert "result" in await wire.call(**call, state=state)
         assert len(wire.runs) == 1
@@ -620,7 +631,17 @@ async def test_downloads_go_only_to_a_client_that_takes_them(
         {"url": "https://user:secret@storage.example.com/f"},
         {"size": -1},
         {"media_type": "csv"},
-        {"headers": {"authorization": "Bearer x"}},
+        {"headers": {"Authorization": "Bearer x"}},
+        {"headers": {"cookie": "a=b"}},
+        {"headers": {"Host": "elsewhere"}},
+        {"headers": {"Sec-Fetch-Mode": "cors"}},
+        {"headers": {"X-Meta": "a\r\nX-Other: b"}},
+        {"headers": {"X Meta": "a"}},
+        {"headers": {"X-Meta": "a", "x-meta": "b"}},
+        {"url": EXPORT_URL + "#page"},
+        {"url": "https://storage.example.com/q3 report.csv"},
+        {"sha256": "abcd"},
+        {"sha256": "z" * 64},
         {"expires_at": datetime(2026, 1, 1)},
     ],
 )
@@ -640,6 +661,7 @@ class Request:
 class Ctx:
     def __init__(self, state: str | None = None, request: Any = Request) -> None:
         self.request_state = state
+        self.input_responses: Any = None
         self.request_context = request
 
 
@@ -661,8 +683,9 @@ async def test_another_user_cannot_finish_the_upload(upstream: Upstream, once: b
     assert isinstance(asked, InputRequiredResult)
     await deliver(gateway, asked, DATA)
     retry = Ctx(asked.request_state)
-    with pytest.raises(files.tool_error, match="never arrived"):
+    with pytest.raises(MCPError) as caught:
         await files.receive(retry, "reports", file, owner="mallory", once=once)
+    assert caught.value.error.code == -32602
     received = await files.receive(retry, "reports", file, owner="alice", once=once)
     assert isinstance(received, list) and received[0].size == len(DATA)
 
@@ -707,11 +730,93 @@ async def test_a_request_of_an_older_revision_declares_nothing(upstream: Upstrea
     assert files.downloads(Ctx(request=None), [download]) is None
 
 
-async def test_a_full_store_is_a_tool_error_the_user_can_act_on(upstream: Upstream) -> None:
+async def test_a_full_store_is_a_tool_error_and_is_logged(
+    upstream: Upstream, caplog: pytest.LogCaptureFixture
+) -> None:
     gateway = make_gateway(upstream, MemoryStore(max_records=0))
     files = mcp_files.FilesExtension(gateway)
-    with pytest.raises(files.tool_error, match="Try again"):
+    with pytest.raises(files.tool_error, match="Too many uploads are pending"):
         await files.receive(Ctx(), "reports", _files.FileInput(**described()))
+    assert "store is full" in caplog.text
+
+
+async def test_a_target_that_takes_a_bearer_token_needs_an_owner(upstream: Upstream) -> None:
+    async def alice(request: Any) -> str:
+        return "alice"
+
+    gateway = make_gateway(upstream, MemoryStore(), authenticate=alice)
+    files = mcp_files.FilesExtension(gateway)
+    with pytest.raises(ValueError, match="owner"):
+        await files.receive(Ctx(), "reports", _files.FileInput(**described()))
+
+
+@pytest.mark.parametrize("before", ["state", "answers"])
+async def test_a_tool_that_also_asks_for_input_fails_instead_of_uploading_twice(
+    upstream: Upstream, before: str
+) -> None:
+    store = CountingStore()
+    files = mcp_files.FilesExtension(make_gateway(upstream, store))
+    ctx = Ctx("the tool's own state") if before == "state" else Ctx()
+    if before == "answers":
+        ctx.input_responses = {"confirm": {"action": "accept"}}
+    with pytest.raises(RuntimeError, match="other input"):
+        await files.receive(ctx, "reports", _files.FileInput(**described()))
+    assert store.puts == 0
+
+
+async def test_files_need_the_request_of_the_call(upstream: Upstream) -> None:
+    files = mcp_files.FilesExtension(make_gateway(upstream, MemoryStore()))
+    with pytest.raises(RuntimeError, match="background task"):
+        await files.receive(Ctx(request=None), "reports", _files.FileInput(**described()))
+
+
+async def test_a_type_a_raw_body_cannot_carry_gets_a_form_target(serve: Serve) -> None:
+    file = described(mimeType="text/html")
+    page = described(mimeType="multipart/related; boundary=x", id="file-1")
+    async with serve(raw_uploads=True, registry=Registry(OPEN)) as wire:
+        for given, method in ((file, "PUT"), (page, "POST")):
+            first = (await wire.call({"file": given}))["result"]
+            [target] = first["_meta"][FILES]["uploads"]
+            assert target["method"] == method
+            assert (await wire.send(target, DATA, given)).status_code == 200
+            answer = await wire.call({"file": given}, state=first["requestState"])
+            assert answer["result"]["isError"] is False
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["put", "form"])
+@pytest.mark.parametrize("name", ["r\u00e9sum\u00e9 \u4e2d.txt", 'the "final" one.txt', None])
+async def test_the_name_the_tool_gets_is_the_one_the_destination_got(
+    serve: Serve, upstream: Upstream, raw: bool, name: str | None
+) -> None:
+    file = described(mimeType="text/plain; charset=utf-8")
+    if name is None:
+        del file["name"]
+    else:
+        file["name"] = name
+    async with serve(raw_uploads=raw) as wire:
+        state = await wire.upload({"file": file}, DATA)
+        assert (await wire.call({"file": file}, state=state))["result"]["isError"] is False
+        [[received]] = wire.runs
+    assert upstream.requests[0].url.path == f"/staging/{received.record_id}/{received.name}"
+    assert received.media_type == "text/plain; charset=utf-8"
+
+
+async def test_an_export_can_require_a_client_that_takes_downloads(serve: Serve) -> None:
+    async with serve() as wire:
+        declared = await wire.call({}, tool="export_or_refuse")
+        assert declared["result"]["isError"] is False
+        for direction in ("none", "upload"):
+            declares: dict[str, Any] = {direction: {}}
+            answer = await wire.call({}, tool="export_or_refuse", declares=declares)
+            assert answer["error"]["code"] == -32021
+            assert answer["error"]["data"] == {
+                "requiredCapabilities": {"extensions": {FILES: {"download": {}}}}
+            }
+
+
+async def test_an_ordinary_tool_error_stays_a_result(serve: Serve) -> None:
+    async with serve() as wire:
+        assert "no such folder" in tool_error(await wire.call({}, tool="broken"))
 
 
 def test_the_request_state_cannot_outlive_the_record(upstream: Upstream) -> None:

@@ -20,7 +20,7 @@ bytes to the gateway itself::
     async def save_report(
         folder: str, file: ReportFile, ctx: Context
     ) -> CallToolResult | InputRequiredResult:
-        received = await files.receive(ctx, "reports", file)
+        received = await files.receive(ctx, "reports", file, owner=current_user())
         if isinstance(received, InputRequiredResult):
             return received
         text = f"Saved {received[0].name} to {folder}."
@@ -30,6 +30,8 @@ The request state has to outlive the upload, so set its lifetime in both places:
 ``MCPServer(request_state_security=RequestStateSecurity(keys=[key], ttl=3600))`` and
 ``FilesExtension(gateway, state_ttl=timedelta(hours=1))``. A server running as more
 than one process also needs that shared key, and a shared store.
+
+``current_user()`` stands for however your server identifies the caller.
 """
 
 from __future__ import annotations

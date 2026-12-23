@@ -22,6 +22,8 @@ gets here. What this module puts inside is only which ticket belongs to which fi
 from __future__ import annotations
 
 import json
+import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -29,22 +31,39 @@ from typing import Any, ClassVar, Literal, Protocol
 from urllib.parse import quote, urlsplit
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import INVALID_PARAMS, InputRequiredResult
+from mcp_types import (
+    CLIENT_CAPABILITIES_META_KEY,
+    INVALID_PARAMS,
+    MISSING_REQUIRED_CLIENT_CAPABILITY,
+    InputRequiredResult,
+)
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 
 from ..destinations import Destination
 from ..gateway import ClaimRefused, Issued, UploadGateway
-from ..multipart import sanitize_filename, split_media_type
+from ..multipart import raw_body_allowed, sanitize_filename, split_media_type
 from ..store import StoreFull
 from ..tickets import ClaimError, Constraints, b64url, hash_secret, sha256_hex
 from ..types import FILES_EXTENSION_ID
 
-_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
-_MISSING_CAPABILITY = -32021
+logger = logging.getLogger("mcp_upload")
+
 # The extension exists from this revision on. A request of an older one declares nothing.
 _FIRST_REVISION = "2026-07-28"
 _STATE_PREFIX = "files1:"
 _EMPTY_SHA256 = hash_secret("")
+
+# Headers the extension forbids in a target: the ones that authorize, and the ones the
+# Fetch standard keeps for the client (https://fetch.spec.whatwg.org/#forbidden-request-header).
+_FORBIDDEN_HEADER = re.compile(
+    r"authorization|accept-charset|accept-encoding|access-control-request-.*|connection"
+    r"|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te"
+    r"|trailer|transfer-encoding|upgrade|via|x-http-method|x-http-method-override"
+    r"|x-method-override|proxy-.*|sec-.*",
+    re.IGNORECASE,
+)
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_HEADER_VALUE = re.compile(r"[!-~](?:[ -~\t]*[!-~])?")
 
 
 class FileInputDigest(BaseModel):
@@ -80,7 +99,9 @@ def file_argument(destination: Destination) -> WithJsonSchema:
         async def save_report(folder: str, file: ReportFile, ctx: Context) -> ...
 
     The client is told the destination's own ``accept`` and ``max_size``, the limits
-    ``receive`` enforces. ``ReportFile | None`` and ``list[ReportFile]`` work too."""
+    ``receive`` enforces. ``accept`` is held against the type the client declares, and
+    nobody looks at the bytes: a tool that needs a certain type has to check them.
+    ``ReportFile | None`` and ``list[ReportFile]`` work too."""
     marker: dict[str, Any] = {}
     if destination.accept:
         marker["accept"] = list(destination.accept)
@@ -114,7 +135,7 @@ def file_argument(destination: Destination) -> WithJsonSchema:
 @dataclass(frozen=True, slots=True)
 class ReceivedFile:
     """A file whose bytes reached the destination. ``size`` and ``sha256`` (hex) are
-    what the gateway measured. ``name`` is reduced to a safe base name.
+    what the gateway measured. ``name`` is the safe base name the destination got.
 
     ``record_id`` is the ``{id}`` in the destination's URL and an ``IncomingFile``'s
     ``record_id``, so it says where the bytes are. It is ``None`` for an empty file,
@@ -145,6 +166,8 @@ class Download:
 
     def __post_init__(self) -> None:
         # The URL is a credential, so no message here repeats it.
+        if not re.fullmatch(r"[!-~]+", self.url) or "#" in self.url:
+            raise ValueError("a download URL must be percent-encoded and have no fragment")
         parts = urlsplit(self.url)
         loopback = parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1", "localhost")
         if not parts.hostname or not (parts.scheme == "https" or loopback):
@@ -155,11 +178,18 @@ class Download:
             raise ValueError("size must not be negative")
         if split_media_type(self.media_type) is None:
             raise ValueError(f"{self.media_type!r} is not a media type")
+        if self.sha256 is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", self.sha256):
+            raise ValueError("sha256 must be 64 hex characters")
         if self.expires_at is not None and self.expires_at.tzinfo is None:
             raise ValueError("expires_at needs a time zone")
-        for name in self.headers or {}:
-            if name.lower() in ("authorization", "cookie"):
+        headers = self.headers or {}
+        if len({name.lower() for name in headers}) != len(headers):
+            raise ValueError("a download target must list each header once")
+        for name, value in headers.items():
+            if _FORBIDDEN_HEADER.fullmatch(name):
                 raise ValueError(f"a download target must not list the {name} header")
+            if not _HEADER_NAME.fullmatch(name) or not _HEADER_VALUE.fullmatch(value):
+                raise ValueError(f"{name!r} is not a header a request can carry")
 
     def target(self) -> dict[str, Any]:
         target: dict[str, Any] = {
@@ -185,6 +215,9 @@ class FilesContext(Protocol):
 
     @property
     def request_state(self) -> Any: ...
+
+    @property
+    def input_responses(self) -> Any: ...
 
     @property
     def request_context(self) -> Any: ...
@@ -248,36 +281,56 @@ class FilesFlow:
             if isinstance(received, InputRequiredResult):
                 return received
 
-        Pass every file argument of the call at once: the extension allows one upload
-        request per call. Do nothing that matters before this returns the files, since
-        everything above it runs twice.
+        Pass every file argument of the call at once, and ask for no other input in the
+        same tool: the extension allows one upload request per call, and a tool that also
+        asks a question raises ``RuntimeError`` here. Do nothing that matters before this
+        returns the files, since everything above it runs twice. It needs the request of
+        the call, so it cannot run in a FastMCP background task.
 
         A file that is refused, or that never arrived, raises the framework's tool
         error. A client that did not declare uploads gets -32021. ``once`` makes the
         files usable by one call only, so a repeat of the second call gets -32602
         rather than running the tool again. Pass ``False`` for a tool that is safe to
-        run twice. ``owner`` and ``caller`` are as in ``UploadGateway.issue``.
+        run twice. ``owner`` and ``caller`` are as in ``UploadGateway.issue``. A gateway
+        that checks bearer tokens needs ``owner``, because without one any user's token
+        would do.
         """
         given = [files] if isinstance(files, FileInput) else list(files)
         self._check(given, self._gateway.destination(destination))
         pending = [file for file in given if file.size > 0]
         if not pending:
             return [_empty(file) for file in given]
+        if ctx.request_context is None:
+            raise RuntimeError("receive needs the call's request, which a background task lacks")
         state = _parse_state(ctx.request_state)
         if state is not None:
             return await self._confirm(state, given, owner=owner, once=once)
-        if not isinstance(_declared(ctx).get("upload"), dict):
-            raise MCPError(
-                code=_MISSING_CAPABILITY,
-                message="This client can't send files to this server, so the tool didn't run.",
-                data={"requiredCapabilities": {"extensions": {FILES_EXTENSION_ID: {"upload": {}}}}},
-            )
+        if ctx.request_state is not None or ctx.input_responses:
+            raise RuntimeError("a tool that takes files must not ask for other input as well")
+        if owner is None and self._gateway.authenticates:
+            raise ValueError("a gateway that authenticates uploads needs an owner")
+        self._require(ctx, "upload", "send files to this server")
         return await self._request(destination, pending, owner=owner, caller=caller)
+
+    def require_downloads(self, ctx: FilesContext) -> None:
+        """Refuse the call with -32021 when its client takes no downloads. For a tool
+        that is no use without them, before it does any work."""
+        self._require(ctx, "download", "take files from this server")
+
+    def _require(self, ctx: FilesContext, direction: str, action: str) -> None:
+        if not isinstance(_declared(ctx).get(direction), dict):
+            needed: dict[str, Any] = {"extensions": {FILES_EXTENSION_ID: {direction: {}}}}
+            raise MCPError(
+                code=MISSING_REQUIRED_CLIENT_CAPABILITY,
+                message=f"This client can't {action}, so the tool didn't run.",
+                data={"requiredCapabilities": needed},
+            )
 
     def downloads(self, ctx: FilesContext, files: Sequence[Download]) -> dict[str, Any] | None:
         """The ``_meta`` that offers ``files`` with a tool's final result, or ``None``
-        when the client did not declare downloads and must not be sent any. Describe
-        the files in the result's content as well, without their URLs."""
+        when the client did not declare downloads and must not be sent any. Say in the
+        result's content what the client got: the files, without their URLs, or that it
+        can't take them."""
         if not files or not isinstance(_declared(ctx).get("download"), dict):
             return None
         return {FILES_EXTENSION_ID: {"downloads": [file.target() for file in files]}}
@@ -329,8 +382,9 @@ class FilesFlow:
                     expected_digest=None if file.digest is None else file.digest.value,
                 )
             except StoreFull:
+                logger.warning("refused a file for %s: the ticket store is full", destination)
                 raise self.tool_error(
-                    "Too many uploads are pending. Try again in a few minutes."
+                    "Too many uploads are pending, so this server can't take a file now."
                 ) from None
             uploads.append(self._target(issued, file))
             state.append([file.id, issued.record.id])
@@ -340,7 +394,7 @@ class FilesFlow:
         )
 
     def _target(self, issued: Issued, file: FileInput) -> dict[str, Any]:
-        raw = self._gateway.raw_uploads
+        raw = self._gateway.raw_uploads and raw_body_allowed({"content-type": file.mime_type})
         described = self._gateway.describe(
             issued, raw=raw, media_type=file.mime_type.strip() if raw else None
         )["upload"]
@@ -375,17 +429,19 @@ class FilesFlow:
                 continue
             record_id = records[file.id]
             status = await self._gateway.status(record_id, owner=owner)
+            if status["status"] == "unknown":
+                raise _refused(record_id, "no such record for this user")
             stored = status.get("file")
             if stored is None:
                 why = status.get("error") or _NOT_ARRIVED.get(status["status"], "it never arrived")
                 raise self.tool_error(f"{_name(file)}: {why}. The tool didn't run.")
             if stored["size"] != file.size:
-                raise InvalidRequestState()
+                raise _refused(record_id, "its size is not the one in this call")
             received.append(
                 ReceivedFile(
                     id=file.id,
                     record_id=record_id,
-                    name=_name(file),
+                    name=stored.get("name", _name(file)),
                     media_type=stored.get("mimeType", file.mime_type),
                     size=file.size,
                     sha256=sha256_hex(stored["digest"]["value"]),
@@ -399,7 +455,7 @@ class FilesFlow:
                     await self._gateway.claim(record_id, owner=owner)
                 except ClaimRefused as refused:
                     if refused.reason is ClaimError.ALREADY_CLAIMED:
-                        raise InvalidRequestState() from None
+                        raise _refused(record_id, "another call has used it") from None
                     raise
         return received
 
@@ -419,6 +475,11 @@ class InvalidRequestState(MCPError):
             message="Invalid or expired requestState",
             data={"reason": "invalid_request_state"},
         )
+
+
+def _refused(record_id: str, why: str) -> InvalidRequestState:
+    logger.warning("refused a second call for %s: %s", record_id, why)
+    return InvalidRequestState()
 
 
 def _inline(file: FileInput) -> bool:
@@ -449,7 +510,7 @@ def _declared(ctx: FilesContext) -> Mapping[str, Any]:
     if request is None or request.protocol_version < _FIRST_REVISION:
         return {}
     found: Any = request.meta
-    for key in (_CLIENT_CAPABILITIES, "extensions", FILES_EXTENSION_ID):
+    for key in (CLIENT_CAPABILITIES_META_KEY, "extensions", FILES_EXTENSION_ID):
         found = found.get(key) if isinstance(found, Mapping) else None
     return found if isinstance(found, Mapping) and "revision" not in found else {}
 

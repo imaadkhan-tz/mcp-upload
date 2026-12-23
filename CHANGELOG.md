@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Security fix: a very long filename could freeze the server.** Normalizing a filename
+  takes time quadratic in a run of combining marks, and nothing bounded its length.
+  Against a real server process, one upload with a 200 KB filename made every other
+  client wait 2.1 s on 1.1.2, and 0.03 s now. It takes a valid ticket to do this. The
+  library now reads only the last 4,096 characters of a filename.
 - **Added: the official files extension, `io.modelcontextprotocol/files`**, in
   `mcp_upload.adapters.mcp_files` and `mcp_upload.adapters.fastmcp_files`. A client that
   supports it lets the user attach a file to a tool call and sends the bytes itself.
