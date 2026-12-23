@@ -87,9 +87,12 @@ explicit:
 - Reads are backpressure: the gateway holds a few chunks at most, so a slow sink
   slows the client down.
 - The client-side limits (`stall_timeout`, `upload_timeout`, `max_in_flight`) apply as
-  they do to an HTTP destination. Once the body has stopped arriving, ended or failed,
-  the sink has the destination's `timeout` (60 seconds by default) to return, or it is
-  cancelled and the upload fails as `sink_failed`.
+  they do to an HTTP destination. The destination's `timeout` (60 seconds by default) is
+  how long the sink may take over one chunk before it asks for the next, and how long it
+  has to return once the body has stopped arriving, ended or failed. Past it the sink is
+  cancelled and the upload fails as `sink_failed`. Time spent waiting for the client isn't
+  counted. Before 1.3.0 only the second limit applied, so raise `timeout` if your sink
+  can spend longer than that on one chunk.
 
 A failure the gateway detects before the file part has started (a missing or
 duplicate part, a bad media type) never calls the sink, as it never opens a request
@@ -111,7 +114,8 @@ is it synced and moved to its final name in one atomic step, so a reader of the
 directory sees a complete, verified file or nothing. On any failure the temporary file
 is deleted. The final name is `name_template` with `{id}` and `{filename}` filled in,
 `{id}-{filename}` by default. It must be a single name inside the directory; a template
-that yields a path elsewhere fails the upload. An existing file is never replaced
+that yields a path elsewhere fails the upload. A name longer than 255 bytes has the
+`{filename}` part cut to fit, extension kept. An existing file is never replaced
 unless `overwrite=True`.
 
 Durability: with `fsync=True` (the default) the file's data is synced before the

@@ -144,7 +144,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `not_recorded` | 500 | Your backend took the file, but the store could not record it, so no tool can see it. The log and `on_complete` name the record. |
 | `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed |
 | `upstream_closed_early` | 502 | The backend answered, or a sink returned, before the end of the upload |
-| `sink_failed` | 502 | A sink raised, or did not return within the destination's `timeout` after the body ended. Never echoed. |
+| `sink_failed` | 502 | A sink raised, or spent longer than the destination's `timeout` on one chunk or on finishing after the body ended. Never echoed. |
 
 ## Streaming
 

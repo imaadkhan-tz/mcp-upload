@@ -982,6 +982,29 @@ class UploadGateway:
         sink = dest.sink
         if sink is None:  # pragma: no cover - the caller checked
             raise UploadError("misconfigured")
+        loop = asyncio.get_running_loop()
+        # The watchdog bounds the client, and this bounds the sink, so one stuck in its own
+        # I/O cannot hold a slot. It has dest.timeout to come back for the next chunk, as a
+        # backend has to take one, and the clock stops while it waits for the client. Once
+        # the body stops arriving, ended or failed, it has dest.timeout to finish.
+        bound = asyncio.timeout(dest.timeout)
+
+        def allow(seconds: float | None) -> None:
+            with contextlib.suppress(RuntimeError):  # it has already run out
+                bound.reschedule(None if seconds is None else loop.time() + seconds)
+
+        def arm(_: object) -> None:
+            allow(dest.timeout)
+
+        async def read() -> bytes | None:
+            if not pump.done():
+                allow(None)
+            try:
+                return await stream.read_for_sink()
+            finally:
+                if not pump.done():
+                    allow(dest.timeout)
+
         incoming = IncomingFile(
             record_id=record.id,
             destination=dest.name,
@@ -989,19 +1012,10 @@ class UploadGateway:
             media_type=media_type,
             expected_size=record.constraints.expected_size,
             expected_sha256=record.constraints.expected_sha256,
-            read=stream.read_for_sink,
+            read=read,
         )
-        loop = asyncio.get_running_loop()
         try:
-            # The watchdog bounds the client. Once the body stops arriving, ended or
-            # failed, the sink has dest.timeout to finish, as a backend has its read
-            # timeout, so a sink stuck in its own I/O cannot hold a slot forever.
-            async with asyncio.timeout(None) as bound:
-
-                def arm(_: object) -> None:
-                    with contextlib.suppress(RuntimeError):
-                        bound.reschedule(loop.time() + dest.timeout)
-
+            async with bound:
                 pump.add_done_callback(arm)
                 try:
                     await sink(incoming)

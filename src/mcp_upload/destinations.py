@@ -42,8 +42,9 @@ class Destination:
 
     ``sink`` is awaited with an ``IncomingFile`` and reads the bytes by iterating it.
     See ``mcp_upload.sinks``. ``method``, ``headers``, ``encoding`` and ``field_name``
-    do not apply to a sink. ``timeout`` does, differently: it is how long the sink may
-    keep running once the upload has stopped arriving, whether it ended or failed.
+    do not apply to a sink. ``timeout`` does: it is how long the sink may take over one
+    chunk before it asks for the next, and how long it may keep running once the upload
+    has stopped arriving, whether it ended or failed. Waiting for the client is not counted.
 
     ``max_size`` and ``accept`` are defaults for tickets issued against this destination.
     A ticket can be issued with tighter values, never looser.

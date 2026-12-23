@@ -21,6 +21,8 @@ from pathlib import PurePosixPath
 from urllib.parse import unquote
 
 MULTIPART_FORM_DATA = "multipart/form-data"
+#: The usual filesystem limit on one name, in bytes.
+MAX_FILENAME = 255
 FORM_URLENCODED = "application/x-www-form-urlencoded"
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -242,10 +244,10 @@ def sanitize_filename(name: str | None, default: str = "upload") -> str:
     base = _CONTROL_CHARS.sub("", base).strip()
     if base in ("", ".", ".."):
         return default
-    return _fit(base, 255)
+    return fit_filename(base, MAX_FILENAME)
 
 
-def _fit(name: str, limit: int) -> str:
+def fit_filename(name: str, limit: int) -> str:
     """Cut ``name`` to ``limit`` bytes of UTF-8 on a character boundary, keeping a
     short extension so the backend still sees what kind of file it is."""
     if len(name.encode("utf-8")) <= limit:
