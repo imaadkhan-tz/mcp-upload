@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-23)
 
 Reliability fixes for when the store, a sink or the server itself fails mid-upload, and a
 security fix for servers that pass `owner=None`. Figures are from the stress harness, on
