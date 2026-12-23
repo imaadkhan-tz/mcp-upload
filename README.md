@@ -8,16 +8,24 @@ An MCP tool that needs a file hands back a single-use URL. Whoever holds the fil
 posts it there over plain HTTPS. The server streams the bytes straight through to
 the backend you already have, and keeps a small record of what happened. Nothing
 about the file ever travels through MCP except a reference to it. No change to the
-protocol is needed, and no host has to know the library exists.
+protocol is needed, and no host has to know the library exists. A client that supports
+the official [files extension](#take-an-attached-file-the-official-extension) sends the
+file to the same gateway by itself.
 
-MCP has no file type for tool arguments. The usual workaround is to base64 the file
+The core MCP specification has no file type for tool arguments. The usual workaround is to base64 the file
 into a string, and the real problem with that is who types the bytes. Tool arguments
 are model output, generated token by token, so the model has to produce the whole
 encoded file, perfectly. A 126 KB image costs about 120,000 output tokens. That is 94%
 of the 128,000-token per-response ceiling of the largest models available today. The
 official Python SDK's Streamable HTTP server also rejects any request body over 4 MiB
-before it parses the JSON. Claude.ai, Claude Desktop, Cursor and VS Code have no path
-for a user-attached file to reach an MCP tool, and ChatGPT's is proprietary.
+before it parses the JSON.
+
+An official extension now fixes this for the clients that support it. Claude
+[has since December 18, 2026](https://claude.com/changelog/files-now-work-with-connectors),
+for connectors people add from its directory. For
+[custom connectors and servers you add yourself](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them),
+and for any client without the extension, the upload page is still the way in. This
+library does both.
 
 The full argument, with the measurements, is at
 https://imaadkhan.me/writing/the-file-shaped-hole-in-mcp.html, and
@@ -87,11 +95,51 @@ returns the upload URL in the shape of SEP-2631's transfer descriptor, and
 FastMCP the only differences are `from fastmcp import FastMCP`,
 `from mcp_upload.adapters.fastmcp import attach`, and `app = mcp.http_app()`.
 
+### Take an attached file (the official extension)
+
+With [`io.modelcontextprotocol/files`](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md)
+a tool marks an argument as a file. The user attaches one, the client sends the bytes to
+the gateway, and the tool runs once they have arrived:
+
+```python
+from typing import Annotated
+
+from mcp.server.mcpserver import Context, MCPServer
+from mcp_types import CallToolResult, InputRequiredResult, TextContent
+from mcp_upload.adapters.mcp import attach
+from mcp_upload.adapters.mcp_files import FileInput, FilesExtension, file_argument
+
+files = FilesExtension(gateway)
+mcp = MCPServer("example", extensions=[files])
+attach(mcp, gateway)
+
+ReportFile = Annotated[FileInput, file_argument(reports)]
+
+
+@mcp.tool()
+async def save_report(
+    folder: str, file: ReportFile, ctx: Context
+) -> CallToolResult | InputRequiredResult:
+    received = await files.receive(ctx, "reports", file, owner=current_user())
+    if isinstance(received, InputRequiredResult):
+        return received  # the client uploads the file, then calls again
+    text = f"Saved {received[0].name} to {folder}."
+    return CallToolResult(content=[TextContent(type="text", text=text)])
+```
+
+Each `ReceivedFile` has the size and SHA-256 the gateway measured. One tool can take an
+attached file from a client that supports the extension and show the upload page to one
+that doesn't. The
+[usage guide](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension)
+has that, several files in a call, downloads, and what Claude needs from a server. The
+extension is a draft, and its shapes may still change.
+
 ### Upload first, then pass the file to a tool (SEP-2631)
 
-The MCP file transfer proposal has the client authorize and upload the file before the
-tool call, then pass the file's URI as an ordinary string argument. With the gateway
-from above, the server side is an extension and a tool that resolves the URI:
+SEP-2631 was the earlier file transfer proposal. It closed in October 2026 in favor of
+the extension above, and the library still serves it. It has the client authorize and
+upload the file before the tool call, then pass the file's URI as an ordinary string
+argument. With the gateway from above, the server side is an extension and a tool that resolves the URI:
 
 ```python
 from mcp.server.mcpserver.exceptions import ToolError
@@ -131,16 +179,16 @@ this server issued, that the upload finished and that the caller owns it, then c
 it so a second call with the same URI is refused. `user_of(ctx)` maps the request to
 a user, and the
 [usage guide](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#filesauthorizeupload-sep-2631)
-builds one on the SDK's access token. SEP-2631 is a proposal, and the method name and
-shapes may change before it lands.
+builds one on the SDK's access token.
 
 ### Who sends the bytes
 
 The upload URL is the whole interface, so anything that can make an HTTP request with
 the bytes can finish the job.
 
-- **A person** opens the URL in a browser and picks the file. This is the path in
-  Claude.ai, Claude Desktop, ChatGPT, Cursor and VS Code.
+- **A person** opens the URL in a browser and picks the file. This works in any host
+  that can show a link.
+- **A client that supports the files extension** sends a file the user attached.
 - **An agent with a shell**, such as Claude Code, runs `curl -F file=@path <url>`.
 - **A client that supports URL-mode elicitation** shows the link and asks the user for
   consent, when the tool uses `ask_for_upload`.
@@ -150,8 +198,7 @@ the bytes can finish the job.
 - **Your own program** posts the file and then asks the server what happened, or calls
   `upload_file`.
 
-No host today acts on an upload request by itself, and none renders a native file
-picker for MCP. The browser page exists so the pattern works everywhere anyway.
+The browser page exists so the pattern works everywhere, whatever the client supports.
 
 ## The upload page
 
@@ -176,6 +223,7 @@ on one machine:
 | Another user cannot see or claim your file | 50 lookups by another user, and their claims | 0 leaks, no claim won |
 | A ticket is redeemed once and a file is claimed once | 100 simultaneous posts of one ticket to two gateway processes sharing one Redis, and concurrent claims | One winner each |
 | A crashed upload still gets an answer | A gateway killed mid-upload | `abandoned` 33 s after restart |
+| The files extension works end to end | 50 concurrent good flows, plus several files per call, 8 second calls at once, altered bytes, missing bytes, changed arguments and clients without the extension | 130 of 130 on each framework, with PUT and with form uploads |
 | SEP-2631 works end to end | 50 concurrent good flows, plus mismatched, oversize, repeated and other-owner flows | 90 of 90 on each framework |
 
 The protections cost some throughput: one 1 GiB upload streams at 878 MiB/s, against
@@ -184,7 +232,7 @@ The protections cost some throughput: one 1 GiB upload streams at 878 MiB/s, aga
 release each figure comes from, with the same runs against 0.3.0 for comparison.
 
 A nightly CI job reruns most of these against real sockets and a real Redis, along
-with the multipart fuzz and the SEP-2631 flows, and fails on any broken invariant. The
+with the multipart fuzz and the flows of both extensions, and fails on any broken invariant. The
 slow-client and crash runs are not in it.
 [Testing it](https://github.com/imaad786/mcp-upload/blob/main/guide/testing.md) covers
 the harness and how to compare two versions with it.
@@ -208,8 +256,9 @@ workers, and `RedisStore` for a server behind a load balancer.
   problem in full, the alternatives compared, and the limits and non-goals.
 - [Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md): how an
   upload flows, owners, declared digests and claiming, URL elicitation, headless
-  harnesses, bearer tokens on uploads, `on_complete` and OpenTelemetry, the extension,
-  `files/authorizeUpload` with its errors and destination choice, and the example.
+  harnesses, bearer tokens on uploads, `on_complete` and OpenTelemetry, the official
+  files extension, `files/authorizeUpload` with its errors and destination choice, and
+  the example.
 - [Where the bytes go](https://github.com/imaad786/mcp-upload/blob/main/guide/destinations.md):
   HTTP backends, function destinations, the filesystem sink, raw-body uploads and the
   upload page.
@@ -218,7 +267,7 @@ workers, and `RedisStore` for a server behind a load balancer.
 - [Deploying it](https://github.com/imaad786/mcp-upload/blob/main/guide/deploying.md):
   TLS, limits, destinations, logs, bearer tokens and reporting a vulnerability.
 - [Testing it](https://github.com/imaad786/mcp-upload/blob/main/guide/testing.md): the
-  test suite, the stress harness, the fuzz, the SEP-2631 flows and the nightly job.
+  test suite, the stress harness, the fuzz, the extension flows and the nightly job.
 - [Security](https://github.com/imaad786/mcp-upload/blob/main/SECURITY.md): the threat
   model and how to report a vulnerability.
 
@@ -229,15 +278,18 @@ From 1.0 the library follows semantic versioning. The public API is every name i
 `mcp_upload.client`, `mcp_upload.redis_store`, the error codes in `ERROR_STATUS` and
 the JSON shapes the endpoint returns. Anything starting with an underscore is not.
 
-The `files/authorizeUpload` method and the `FileValue` and `FileTransferDescriptor`
-shapes follow SEP-2631, which is a proposal. If it changes before it lands, the
-library will follow it in a minor release and say so in the changelog. Everything else
-changes only in a major release.
+The wire shapes in `mcp_files` and `fastmcp_files` follow the official files extension,
+which is an [open draft](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3635).
+When it changes, the library will follow it in a minor release and say so in the
+changelog. `files/authorizeUpload`, `FileValue` and `FileTransferDescriptor` follow
+SEP-2631, which is closed, so they stay as they are. Everything else changes only in a
+major release.
 
 ## Limits
 
-Upload only. Server-to-client delivery is already covered by MCP resources. One file
-per ticket, and no resumable or chunked uploads. The accept list is checked against the
+The gateway takes uploads only. A tool can offer a download through the files extension,
+at a URL of your own such as a presigned one, and the gateway doesn't serve the bytes.
+One file per ticket, and no resumable or chunked uploads. The accept list is checked against the
 declared type, and the bytes are not sniffed. The library has no storage of its own:
 bytes go to your backend or your sink and nowhere else. The full list is in
 [Limits and non-goals](https://github.com/imaad786/mcp-upload/blob/main/guide/why.md#limits-and-non-goals).
@@ -248,9 +300,10 @@ The design comes from production systems I built and ran, in C# on ASP.NET Core,
 rebuilt here in Python. The code, the tests, this README and the guide were written
 with AI assistance (Claude Code) under my direction and review.
 
-The wire shapes follow the MCP file transfer proposal,
+The first wire shapes followed the MCP file transfer proposal,
 [SEP-2631](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2631), by
-Casey Chow (OpenAI). The pattern itself has been arrived at independently by several
+Casey Chow (OpenAI). The official [files extension](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md)
+that replaced it is the work of the MCP File Uploads Working Group. The pattern itself has been arrived at independently by several
 implementers, among them
 [Notion's MCP server](https://developers.notion.com/guides/mcp/mcp-supported-tools),
 [FutureSearch](https://futuresearch.ai/blog/mcp-large-dataset-upload/) and

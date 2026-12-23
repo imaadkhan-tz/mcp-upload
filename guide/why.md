@@ -1,15 +1,16 @@
 # Why it exists
 
-Why a file cannot reach an MCP tool today, how this library compares with the other ways
+Why a file cannot reach an MCP tool as an ordinary argument, how this library compares with the other ways
 around that, and what it leaves out. Back to the
 [README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
 
 ## The problem
 
 MCP can carry binary data from a server back to a model, as image, audio or embedded
-resource content. It cannot carry a file the other way. A tool call is JSON, its
-inputs are described by JSON Schema, and there is no file type in that vocabulary
-and no way to tell a host "this argument is a file, show a picker".
+resource content. The core specification has no way to carry a file in the other
+direction. A tool call is JSON, its inputs are described by JSON Schema, and there is no
+file type in that vocabulary. Telling a host "this argument is a file" takes the
+[files extension](#compared-with-the-alternatives), and a client that supports it.
 
 The usual workaround is to base64 the file into a string argument. The objection
 people reach for is context-window size. The real problem is who types the bytes.
@@ -28,9 +29,7 @@ SDK's Streamable HTTP server rejects any request body over 4 MiB with HTTP 413
 before it parses the JSON. Inline transfer of anything but a small file fails in the
 transport regardless of who produced the bytes.
 
-Hosts have no standard way around this. Claude.ai, Claude Desktop, Cursor and VS
-Code have no path for a user-attached file to reach an MCP tool. ChatGPT has one, and
-it is proprietary. So a server either accepts base64 and works for toy files, takes a
+Without the extension there is no standard way around this. A server either accepts base64 and works for toy files, takes a
 local path and only works on one machine, or fetches a URL the model supplies and
 becomes a request forgery. The full argument, with the measurements, is at
 https://imaadkhan.me/writing/the-file-shaped-hole-in-mcp.html.
@@ -71,22 +70,30 @@ replicas, and in any host that is not an Apps host.
 network, steered by a model-controlled string. Safe only with allowlists, redirect
 handling and private-range blocking, and then only mostly.
 
-**The MCP file transfer proposal (SEP-2631).** Same architecture, same vocabulary
-(`FileValue`, `FileTransferDescriptor`, `transferModes`). In the proposal the client
-asks for an upload authorization, uploads, and then calls the tool with a file URI.
-The tool-first ordering used here is the proposal's stated fallback for when the
-client cannot bind the file before the call, which today is every host. The record
-carries a stable `mcp-file://` URI from the start, and since 1.0 the library also
-serves the proposal's own `files/authorizeUpload`, so a client that can bind the file
-first does that instead.
+**The official files extension (`io.modelcontextprotocol/files`).** Not an alternative:
+the library speaks it. It has the same order as this library, with the tool called
+first. The tool answers with upload targets, the client sends the bytes and calls again.
+The [draft](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md)
+leaves the upload endpoint, the staging, the checks on what arrived and the single use to
+the server, and those are what the gateway does. Claude supports it for connectors from
+its directory, and not for
+[custom connectors](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them).
+[Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension)
+shows how.
+
+**The earlier proposal (SEP-2631).** The client asks for an upload authorization,
+uploads, and then calls the tool with a file URI. It closed in October 2026 in favor of
+the extension above. The library's `FileValue` and `FileTransferDescriptor` shapes and
+its `mcp-file://` URIs come from it, and it still serves `files/authorizeUpload`.
 
 ## Limits and non-goals
 
-Upload only. Server-to-client delivery is already covered by MCP resources. One file
-per ticket. No resumable or chunked uploads. No content sniffing: the accept list is
+The gateway takes uploads only. A tool can offer downloads through the files extension at
+URLs of your own, and the gateway does not serve them. File data inside a call (the
+extension's inline transfer) is refused. One file per ticket. No resumable or chunked uploads. No content sniffing: the accept list is
 checked against the declared type, and that is a policy check, not a security
 guarantee. No storage of its own: bytes go to your backend or your sink and nowhere
-else (the filesystem sink writes where you point it). `files/authorizeUpload`
-follows a proposal that may still change. The Tasks extension tier is not built: the
+else (the filesystem sink writes where you point it). The files extension is a draft
+that may still change. The Tasks extension tier is not built: the
 official SDK's 2.2.0 release notes still list SEP-2663 as unimplemented, so there is
 nothing to negotiate against yet.
