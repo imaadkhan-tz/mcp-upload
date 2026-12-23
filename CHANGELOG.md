@@ -18,7 +18,7 @@ security fix for servers that pass `owner=None`. Figures are from the stress har
   `redeemed`. The gateway now keeps trying for 15 seconds. With Redis gone for 5 s as 50
   uploads ended, 1.2.1 recorded none of them and this version all 50. If the store stays
   down, the answer is the new error `not_recorded` (500), and `on_complete` gets the
-  record so you can find the file.
+  record so you can [find the file](guide/usage.md#after-an-upload).
 - **Fixed: a lost Redis reply could refuse the only uploader or claimer.** redis-py sends
   a command again when the connection drops before the reply, and the second run found the
   ticket used. With one script reply in ten lost, 36 of 200 callers were refused on 1.2.1,
@@ -29,8 +29,9 @@ security fix for servers that pass `owner=None`. Figures are from the stress har
 - **Fixed: a sink that hung mid-upload kept its slot until `upload_timeout`**, an hour by
   default. `Destination.timeout` now also bounds the time a sink takes over one chunk.
   Waiting for the client isn't counted.
-- **Fixed: uploads cut off by a shutdown stayed `redeemed`.** When the
-  server cancels them they are recorded as `abandoned` at once. Call `gateway.aclose()` before closing the store.
+- **Fixed: uploads cut off by a shutdown stayed `redeemed`** for an hour by default. When
+  the server cancels them they are now recorded as `abandoned`, and `gateway.aclose()` waits
+  for that. Call it [before closing the store](guide/deploying.md#what-to-supply).
 - **Fixed: the filesystem sink failed on filenames of about 240 bytes or more**, because it
   adds the record id. The filename's part is now cut to fit.
 - **Fixed: `bearer_authenticator(resource=...)` needed pydantic, which wasn't declared.**
@@ -44,8 +45,12 @@ Check these when upgrading:
 - If your sink can spend more than 60 seconds on one chunk, raise the destination's
   `timeout`.
 - If you wrote your own store, `finish` must change only a record that is `issued` or
-  `redeemed`, and return any other as it stands. The gateway now calls it again after an
-  error.
+  `redeemed`, and return any other as it stands. It must return the record: `None` now means
+  the record is gone, and the upload fails as `not_recorded`. The gateway now calls `finish`
+  again after an error.
+- If your monitoring catches exceptions from the upload route: an unexpected error while
+  forwarding is now logged with its traceback and answered as `internal`, so it no longer
+  reaches your middleware.
 
 ## 1.2.1 (2026-12-22)
 

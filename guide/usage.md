@@ -415,15 +415,20 @@ async def ingest(record: Record) -> None:
     if record.status is Status.COMPLETED:
         await queue.put(record.id)
     elif record.outcome.error == "not_recorded":
-        ...  # the backend has this file and no tool can use it, so delete it
+        await unsure.put(record.id)  # the backend has this file, see below
 
 
 gateway = UploadGateway(..., on_complete=ingest)
 ```
 
+`not_recorded` means the store didn't confirm the outcome in time. The write may still have
+gone through, so don't delete the file yet. Ask `gateway.status(record.id)` once
+`upload_timeout` plus 30 seconds has passed since the upload began. If it says
+`completed`, a tool can claim the file, so keep it. Anything else means no tool can.
+
 **It can be missed.** The hook runs once, in the same process, with no retry. If the
 process dies between the response and the hook, or the hook raises, the file is at your
-backend and nothing calls the hook again. When the work must happen, have the backend or
+backend and nothing calls the hook again. It doesn't run for an upload the server cancels. When the work must happen, have the backend or
 the sink queue it before it returns, since the upload only counts as completed after
 that.
 
@@ -770,8 +775,9 @@ The wire shapes in `mcp_files` and `fastmcp_files` follow the official files ext
 which is an [open draft](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3635).
 When it changes, the library will follow it in a minor release and say so in the
 changelog. `files/authorizeUpload`, `FileValue` and `FileTransferDescriptor` follow
-SEP-2631, which is closed, so they stay as they are. Everything else changes only in a
-major release.
+SEP-2631, which is closed, so they stay as they are. A security or bug fix may change
+behavior in a minor release, and the changelog says what to check. Everything else changes
+only in a major release.
 
 ## Running the example
 

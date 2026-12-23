@@ -43,7 +43,7 @@ pipeline in the same process), register an async function as `sink` instead of a
 `url`, and no second service is needed:
 
 ```python
-from mcp_upload import Destination, IncomingFile, Registry, UploadAborted
+from mcp_upload import Destination, IncomingFile, Registry
 
 
 async def store_scan(upload: IncomingFile) -> None:
@@ -52,7 +52,7 @@ async def store_scan(upload: IncomingFile) -> None:
     try:
         async for chunk in upload:
             await part.write(chunk)
-    except UploadAborted:
+    except BaseException:  # the upload or storage failed, or the gateway cut this off
         await part.discard()
         raise
     await part.commit()

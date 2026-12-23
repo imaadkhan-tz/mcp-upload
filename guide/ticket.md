@@ -44,7 +44,8 @@ redemption is a Lua script, because no single Redis command does compare-and-swa
 hash field. All three were checked with fifty concurrent redemptions of one ticket and
 one winner. The `Store` protocol is seven methods. Bring your own for anything else. Its
 `finish` may be called again for the same upload, and has to leave a record that already
-has an end as it is, or a claimed file could be claimed twice.
+has an end as it is, or a claimed file could be claimed twice. It returns the record as it
+now stands. `None` means the record is gone, and the upload fails as `not_recorded`.
 
 `SqliteStore` keeps one connection per thread on a small pool of its own (`threads=`,
 2 by default) and serializes writes within a process, so concurrent calls queue
@@ -140,8 +141,8 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `invalid_media_type` | 400 | Declared type is not a valid `type/subtype`, or its parameters are malformed. Ticket untouched on a raw upload. |
 | `unsupported_media_type` | 415 | Declared type not in the accept list. Ticket untouched on a raw upload. |
 | `client_disconnected` | 400 | Recorded on the record. No response reaches the client. |
-| `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels the request, as a clean shutdown does. If the process was killed, reported once `upload_timeout` plus 30 s has passed. |
-| `not_recorded` | 500 | Your backend took the file, but the store could not record it, so no tool can see it. The log and `on_complete` name the record. |
+| `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels a running upload, as [a clean shutdown](deploying.md#what-to-supply) can. If the process was killed, reported once `upload_timeout` plus 30 s has passed. |
+| `not_recorded` | 500 | Your backend took the file, but the store did not confirm the outcome within 15 seconds. [What to do with the file](usage.md#after-an-upload). |
 | `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed |
 | `upstream_closed_early` | 502 | The backend answered, or a sink returned, before the end of the upload |
 | `sink_failed` | 502 | A sink raised, or spent longer than the destination's `timeout` on one chunk or on finishing after the body ended. Never echoed. |

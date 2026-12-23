@@ -4,9 +4,9 @@ What a deployment has to supply that the library cannot, what changes with beare
 tokens and destination choice, and where to report a vulnerability. Back to the
 [README](../README.md).
 
-## Four things to supply
+## What to supply
 
-Four things the library cannot do for you.
+What the library cannot do for you.
 
 - **TLS.** The ticket travels in the URL, or a bearer token in a header. Serve the
   endpoint over HTTPS only and set `base_url` to the `https` origin clients will use.
@@ -22,10 +22,11 @@ Four things the library cannot do for you.
   its slot until `upload_timeout`, so limit how many uploads one user can run.
 - **Records.** `MemoryStore` and `SqliteStore` cap the number of records they hold
   (`max_records`). When full they delete records older than `retention`, then expired
-  tickets nobody used, and refuse new tickets if that frees nothing. One user can still
-  fill a store with tickets that haven't expired, so limit how many a user can ask for.
-  `RedisStore` has no cap: each key
-  expires after `retention`, and `maxmemory` on the server is the ceiling.
+  tickets nobody used, and refuse new tickets if that frees nothing. A record of an upload
+  stays until `retention` has passed. One user can still fill a store with uploads, or with
+  tickets that haven't expired, so limit how many a user can ask for.
+  `RedisStore` has no cap: each key expires after `retention`, and `maxmemory` on the
+  server is the ceiling.
 - **Destinations.** A destination is an address inside your network, or a function
   in your process, that the server streams client-supplied bytes to. Register only
   endpoints and sinks built to receive uploads. `Destination.headers` is where a
@@ -33,7 +34,11 @@ Four things the library cannot do for you.
   returned. A sink runs in the server's event loop: anything blocking belongs in a
   thread, as the filesystem sink does.
 - **Shutdown.** Call `await gateway.aclose()` when the server stops, then the store's
-  `aclose()` if it has one. That waits for outcomes still being recorded.
+  `aclose()` if it has one. It waits up to 15 seconds for uploads to end and be recorded.
+  Set a limit on how long the server waits for uploads, such as uvicorn's
+  `timeout_graceful_shutdown`, because by default uvicorn waits until each one is done.
+  Put the calls in the app's lifespan. FastMCP's `run()` exits on SIGTERM before the
+  lifespan you gave the server has ended, so serve `mcp.http_app()` with uvicorn yourself.
 - **Logs.** The library logs through the `mcp_upload` logger: record ids, destination
   names and outcome codes, never the ticket or the upload URL. Your access logs will
   hold the ticket URL, so scrub the path or accept that a leaked log yields tickets
