@@ -39,6 +39,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 MB = 1 << 20
@@ -798,6 +799,9 @@ async def capabilities(stack: Stack) -> dict[str, Any]:
     return await get_json(stack.gateway_port, "/_caps")
 
 
+ANONYMOUS = "anonymous=1"  # in place of owner=..., a caller the server could not identify
+
+
 async def status_of(stack: Stack, record_id: str, owner: str | None = None) -> dict[str, Any]:
     query = f"?owner={owner}" if owner is not None else ""
     return await get_json(stack.gateway_port, f"/_status/{record_id}{query}")
@@ -894,8 +898,9 @@ async def digest_integrity(src: str) -> dict[str, Any]:
 
 @scenario
 async def owner_isolation(src: str) -> dict[str, Any]:
-    """50 records owned by alice, uploaded. Bob must see each as unknown and must not
-    claim it. Alice and an owner-less query see it completed."""
+    """50 records owned by alice, uploaded. Bob, and a caller the server could not identify
+    (owner None), must see each as unknown and must not claim it. Alice and a query that
+    names no owner at all see it completed."""
     stack = start(src)
     caps = await capabilities(stack)
     if missing := lacking(caps, "owner", "status_owner", "claim"):
@@ -908,7 +913,10 @@ async def owner_isolation(src: str) -> dict[str, Any]:
     bob = [await status_of(stack, i, "bob") for i in ids]
     alice = [await status_of(stack, i, "alice") for i in ids]
     anyone = [await status_of(stack, i) for i in ids]
+    port = stack.gateway_port
+    nobody = [await get_json(port, f"/_status/{i}?{ANONYMOUS}") for i in ids]
     bob_claims = [await claim(stack, i, "bob") for i in ids]
+    nobody_claims = [(await http(port, "POST", f"/_claim/{i}?{ANONYMOUS}")).body for i in ids]
     after = [await status_of(stack, i, "alice") for i in ids]
     alice_claims = [await claim(stack, i, "alice") for i in ids]
     return finish(
@@ -926,6 +934,8 @@ async def owner_isolation(src: str) -> dict[str, Any]:
                 )
             ),
             "bob_claim_wins": sum(bool(c.get("claimed")) for c in bob_claims),
+            "anonymous_status_leaks": sum(s.get("status") != "unknown" for s in nobody),
+            "anonymous_claim_wins": sum(bool(c.get("claimed")) for c in nobody_claims),
             "status_after_bob_claims": dict(Counter(s.get("status") for s in after)),
             "alice_claim_wins": sum(bool(c.get("claimed")) for c in alice_claims),
         },
@@ -2574,6 +2584,310 @@ async def destination_choice(src: str) -> dict[str, Any]:
             "commits_to_destinations_not_offered": sum(
                 not (k.startswith("up_") or k.startswith("archive-up_")) for k in commits
             ),
+        },
+    )
+
+
+# ----- faults between the gateway and what it depends on --------------------------------
+
+
+class RedisProxy:
+    """Sits between the gateway and Redis. ``lose`` is the share of script calls whose
+    reply it throws away, after Redis ran the script, before dropping the connection.
+    ``down`` drops every connection and refuses new ones, as a restart does."""
+
+    def __init__(self, lose: float = 0.0) -> None:
+        self.lose = lose
+        self.lost = 0
+        self.refused = 0
+        self._down = False
+        self._rng = random.Random(41)
+        self._open: set[asyncio.StreamWriter] = set()
+        self._server: asyncio.Server | None = None
+
+    async def __aenter__(self) -> RedisProxy:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        assert self._server is not None
+        self._server.close()
+        self.down()
+
+    @property
+    def url(self) -> str:
+        return f"redis://127.0.0.1:{self.port}/{urlsplit(REDIS_URL).path.lstrip('/') or 0}"
+
+    def down(self) -> None:
+        self._down = True
+        for writer in list(self._open):
+            writer.transport.abort()
+
+    def up(self) -> None:
+        self._down = False
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._down:
+            self.refused += 1
+            writer.transport.abort()
+            return
+        real = urlsplit(REDIS_URL)
+        up_reader, up_writer = await asyncio.open_connection(real.hostname, real.port)
+        self._open |= {writer, up_writer}
+        script = False
+
+        async def requests() -> None:
+            nonlocal script
+            while data := await reader.read(1 << 16):
+                script = b"EVALSHA" in data
+                up_writer.write(data)
+
+        async def replies() -> None:
+            while data := await up_reader.read(1 << 16):
+                if script and self._rng.random() < self.lose:
+                    self.lost += 1
+                    return
+                writer.write(data)
+
+        both = [asyncio.create_task(requests()), asyncio.create_task(replies())]
+        try:
+            await asyncio.wait(both, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in both:
+                task.cancel()
+            await asyncio.gather(*both, return_exceptions=True)
+            for side in (writer, up_writer):
+                self._open.discard(side)
+                side.transport.abort()
+
+
+@scenario
+async def redis_outage(src: str) -> dict[str, Any]:
+    """Redis goes away for 5 s just as 50 uploads end. The backend has every file by then,
+    so an upload that isn't recorded is one the backend stored and no tool can see. The
+    pool has no retries of its own, so this is what the gateway does by itself."""
+    prefix = redis_prefix("outage")
+    async with RedisProxy() as proxy:
+        args = {**redis_args(prefix), "redis_url": proxy.url}
+        stack = start(src, hook=True, **args)
+        tickets = [await issue(stack) for _ in range(50)]
+        end = asyncio.Event()
+
+        def body(i: int) -> Body:
+            async def gen() -> AsyncIterator[bytes]:
+                yield part_head() + random.Random(i).randbytes(4096)
+                await end.wait()
+                yield TAIL
+
+            return gen
+
+        uploads = [asyncio.create_task(send(stack, t, body(i))) for i, t in enumerate(tickets)]
+        for _ in range(100):
+            states = [(await status_of(stack, t["id"])).get("status") for t in tickets]
+            if set(states) == {"redeemed"}:
+                break
+            await asyncio.sleep(0.1)
+        proxy.down()
+        end.set()
+        await asyncio.sleep(5)
+        proxy.up()
+        replies = await asyncio.gather(*uploads)
+        await asyncio.sleep(0.5)
+        after = [await status_of(stack, t["id"]) for t in tickets]
+        commits = (await backend(stack))["commits"]
+        hooks = await get_json(stack.gateway_port, "/_hooks")
+        result = finish(
+            stack,
+            {
+                "redeemed_before_outage": states.count("redeemed"),
+                "connections_refused": proxy.refused,
+                "upload_outcomes": outcomes(list(replies)),
+                "status_after": dict(Counter(s.get("status") for s in after)),
+                "backend_commits": len(commits),
+                "stored_but_not_recorded": sum(
+                    t["id"] in commits and s.get("status") != "completed"
+                    for t, s in zip(tickets, after, strict=True)
+                ),
+                "hook_counts": hooks.get("counts"),
+                "slowest_reply_s": round(max(r.elapsed for r in replies), 1),
+            },
+        )
+    redis_cleanup(prefix)
+    return result
+
+
+@scenario
+async def redis_lost_replies(src: str) -> dict[str, Any]:
+    """200 uploads, each then claimed by its one caller, while one in ten Redis scripts runs
+    but loses its reply. The client sends such a script again. Nobody else is after these
+    tickets or files, so nobody may be refused, and a second claim must still lose."""
+    prefix = redis_prefix("lost")
+    async with RedisProxy(lose=0.1) as proxy:
+        args = {**redis_args(prefix), "redis_url": proxy.url, "redis_pool": "retrying"}
+        stack = start(src, **args)
+        gate = asyncio.Semaphore(32)
+
+        async def one(i: int) -> tuple[str, Reply, dict[str, Any], dict[str, Any]]:
+            async with gate:
+                ticket = await issue(stack)
+                reply = await send(stack, ticket, file_body(4096, seed=i)[0])
+                first = await claim(stack, ticket["id"])
+                return ticket["id"], reply, first, await claim(stack, ticket["id"])
+
+        runs = await asyncio.gather(*(one(i) for i in range(200)))
+        commits = (await backend(stack))["commits"]
+        result = finish(
+            stack,
+            {
+                "replies_lost": proxy.lost,
+                "upload_outcomes": outcomes([reply for _, reply, _, _ in runs]),
+                "sole_uploader_refused": sum(r.status != 200 for _, r, _, _ in runs),
+                "first_claims": dict(
+                    Counter(
+                        "claimed" if c.get("claimed") else str(c.get("refused"))
+                        for *_, c, _ in runs
+                    )
+                ),
+                "sole_claimer_refused": sum(
+                    i in commits and not c.get("claimed") for i, _, c, _ in runs
+                ),
+                "second_claim_wins": sum(bool(c.get("claimed")) for *_, c in runs),
+            },
+        )
+    redis_cleanup(prefix)
+    return result
+
+
+@scenario
+async def expired_tickets_fill_store(src: str) -> dict[str, Any]:
+    """One user takes every record a store may hold and uses none. A second after those
+    tickets expire, 50 others ask for one and upload."""
+    result: dict[str, Any] = {}
+    gate = asyncio.Semaphore(32)
+    for store in ("memory", "sqlite"):
+        stack = start(src, store=store, max_records=500)
+
+        async def take(stack: Stack = stack) -> dict[str, Any]:
+            async with gate:
+                return await issue(stack, ttl=4)
+
+        taken = await asyncio.gather(*(take() for _ in range(500)))
+        full = await issue(stack)
+        await asyncio.sleep(5)
+        tickets = [await issue(stack) for _ in range(50)]
+        usable = [t for t in tickets if "path" in t]
+        replies = await asyncio.gather(
+            *(send(stack, t, file_body(4096, seed=i)[0]) for i, t in enumerate(usable))
+        )
+        result[store] = finish(
+            stack,
+            {
+                "taken": sum("path" in t for t in taken),
+                "refused_while_the_tickets_were_live": full.get("refused"),
+                "refused_after_they_expired": len(tickets) - len(usable),
+                "upload_outcomes": outcomes(list(replies)),
+            },
+        )
+    return result
+
+
+@scenario
+async def stuck_sink(src: str) -> dict[str, Any]:
+    """Four 8 MiB uploads fill the cap of 4 and their sink hangs after one chunk. The
+    destination's timeout is 2 s and upload_timeout 20 s. How long until someone else can
+    upload?"""
+    stack = start(src, sink="memory", max_in_flight=4, dest_timeout=2, upload_timeout=20)
+    data = bytes(8 * MB)
+    tickets = [await issue(stack) for _ in range(4)]
+    stuck = [asyncio.create_task(send(stack, t, named_body(data, "stuck.bin"))) for t in tickets]
+    await asyncio.sleep(0.5)
+    began = time.monotonic()
+    ticket = await issue(stack)
+    while True:
+        reply = await send(stack, ticket, file_body(MB)[0])
+        if reply.status not in (0, 503) or time.monotonic() - began > 40:
+            break
+        await asyncio.sleep(0.25)
+    waited = time.monotonic() - began
+    await asyncio.gather(*stuck)
+    # From the records: a client still sending when it is refused may lose the answer.
+    ended = [await status_of(stack, t["id"]) for t in tickets]
+    return finish(
+        stack,
+        {
+            "stuck_outcomes": dict(Counter(str(s.get("error") or s["status"]) for s in ended)),
+            "honest_outcome": outcomes([reply]),
+            "honest_waited_s": round(waited, 1),
+        },
+    )
+
+
+@scenario
+async def long_filenames(src: str) -> dict[str, Any]:
+    """20 files whose names are 255 bytes, the longest the gateway lets through, into the
+    filesystem sink under its default name, which adds the record id."""
+    directory = tempfile.mkdtemp()
+    stack = start(src, sink="filesystem", sink_dir=directory, sink_template="{id}-{filename}")
+    tickets = [await issue(stack) for _ in range(20)]
+    name = "n" * 251 + ".pdf"
+    replies = await asyncio.gather(*(send(stack, t, named_body(b"hello", name)) for t in tickets))
+    stored = os.listdir(directory)
+    return finish(
+        stack,
+        {
+            "upload_outcomes": outcomes(list(replies)),
+            "files_named_after_their_record": sum(
+                any(f.startswith(t["id"]) and f.endswith(".pdf") for f in stored) for t in tickets
+            ),
+            "longest_stored_name": max((len(f.encode()) for f in stored), default=0),
+        },
+    )
+
+
+@scenario
+async def shutdown_mid_upload(src: str) -> dict[str, Any]:
+    """The gateway gets SIGTERM with uploads in progress, one or 20 of them, to a backend or
+    a sink, and stops waiting for them after a second. What does the next process, on the
+    same SQLite file, say about them?"""
+    shapes = [(sink, n) for sink in (None, "memory") for n in (1, 20)]
+    results = [await _shutdown_mid_upload(src, sink, n) for sink, n in shapes]
+    return {f"{sink or 'backend'}_{n}": r for (sink, n), r in zip(shapes, results, strict=True)}
+
+
+async def _shutdown_mid_upload(src: str, sink: str | None, n: int) -> dict[str, Any]:
+    db = os.path.join(tempfile.mkdtemp(), "tickets.db")
+    options = {"sink": sink} if sink else {}
+    first = start(src, store="sqlite", db=db, graceful_timeout=1, **options)
+
+    async def slow() -> AsyncIterator[bytes]:
+        yield part_head("slow.bin")
+        for _ in range(60):
+            yield b"s" * (128 * 1024)
+            await asyncio.sleep(0.5)
+        yield TAIL
+
+    tickets = [await issue(first) for _ in range(n)]
+    uploads = [asyncio.create_task(send(first, t, slow, timeout=60)) for t in tickets]
+    await asyncio.sleep(1)
+    before = [(await status_of(first, t["id"])).get("status") for t in tickets]
+    first.gateway.terminate()
+    code = await asyncio.to_thread(first.gateway.wait, 20)
+    await asyncio.gather(*uploads)
+    second = replica(src, first, store="sqlite", db=db)
+    after = [await status_of(second, t["id"]) for t in tickets]
+    commits = (await backend(second))["commits"]
+    finish(first, {})
+    return finish(
+        second,
+        {
+            "exit_code": code,
+            "status_before": dict(Counter(before)),
+            "status_after_restart": dict(
+                Counter(s.get("error") or str(s.get("status")) for s in after)
+            ),
+            "still_redeemed_after_shutdown": sum(s.get("status") == "redeemed" for s in after),
+            "backend_commits": len(commits),
         },
     )
 

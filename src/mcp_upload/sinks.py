@@ -35,6 +35,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .multipart import MAX_FILENAME, fit_filename
+
 Sink = Callable[["IncomingFile"], Awaitable[None]]
 
 
@@ -130,7 +132,8 @@ def filesystem(
     inside ``directory``; a template that yields a path elsewhere fails the upload.
     With ``overwrite=False`` (the default) an existing file of the same name is never
     replaced and the upload fails as ``sink_failed``. The default template includes
-    the record id, so names do not collide.
+    the record id, so names do not collide. When the whole would pass 255 bytes, the most
+    a file name can be, the filename's part is cut and its extension kept.
 
     Durability: with ``fsync=True`` the file's data is synced before the rename and the
     directory is synced after it, so a completed upload survives a power loss on
@@ -189,6 +192,15 @@ def filesystem(
 
 def _final_path(root: Path, template: str, upload: IncomingFile) -> Path:
     name = template.format(id=upload.record_id, filename=upload.filename)
+    excess = len(name.encode()) - MAX_FILENAME
+    if excess > 0:
+        # Cut the filename rather than the result, which could lose the id and make two
+        # uploads collide.
+        room = len(upload.filename.encode()) - excess
+        shorter = fit_filename(upload.filename, room) if room > 0 else ""
+        name = template.format(id=upload.record_id, filename=shorter)
+        if not shorter or len(name.encode()) > MAX_FILENAME:
+            raise ValueError("the name template leaves no room for the filename")
     separators = {"/", "\x00", os.sep, os.altsep or "/"}
     if name in ("", ".", "..") or any(s in name for s in separators):
         raise ValueError("the name template must produce a single file name")

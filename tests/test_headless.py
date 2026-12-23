@@ -236,6 +236,31 @@ async def test_an_early_retry_is_asked_again_for_the_same_ticket(
             await client.call_tool("fetch_report")
 
 
+@pytest.mark.parametrize("stranger", ["mallory", None])
+async def test_the_second_round_shows_another_user_nothing(
+    gateway: UploadGateway, uploads: httpx.AsyncClient, stranger: str | None
+) -> None:
+    # None is what current_principal() gives for a call without a token.
+    server = MCPServer("headless-test")
+    caller: list[str | None] = ["alice"]
+
+    async def fetch_report(ctx: Context[Any, Any]) -> UploadStatus | InputRequiredResult:
+        return await ask_for_upload(ctx, gateway, "files", owner=caller[0])
+
+    server.tool()(fetch_report)
+
+    async def upload(round: int, params: Any, target: Any) -> ElicitResult:
+        await send_file(target, DATA, http=uploads)
+        caller[0] = stranger
+        return ElicitResult(action="accept")
+
+    async with Client(server) as client:
+        result, _ = await drive(client.session, upload)
+    assert result.structured_content is not None
+    assert result.structured_content["status"] == "unknown"
+    assert "file" not in result.structured_content
+
+
 async def test_an_early_retry_while_bytes_arrive_is_asked_again(
     gateway: UploadGateway, store: CountingStore
 ) -> None:

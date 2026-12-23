@@ -362,6 +362,54 @@ async def test_a_sink_stuck_after_the_upload_is_cut_off() -> None:
     assert response.json()["error"] == "sink_failed"
 
 
+@pytest.mark.parametrize("chunks", [0, 1])
+async def test_a_sink_stuck_in_the_middle_of_the_upload_is_cut_off(chunks: int) -> None:
+    # The body is far larger than what the gateway holds, so it cannot finish arriving
+    # while the sink is stuck, and only the sink's own timeout can end this.
+    cancelled = asyncio.Event()
+
+    async def stuck(upload: IncomingFile) -> None:
+        for _ in range(chunks):
+            await anext(upload)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    gateway = make_gateway(stuck, timeout=0.2, max_size=64 << 20)
+    issued = await gateway.issue("sink")
+    async with client_for(gateway) as client:
+        response = await asyncio.wait_for(send(client, issued.upload_url, bytes(8 << 20)), 10)
+    assert (response.status_code, response.json()["error"]) == (502, "sink_failed")
+    assert cancelled.is_set()
+
+
+async def test_waiting_for_a_slow_client_does_not_count_against_the_sink() -> None:
+    received = []
+
+    async def sink(upload: IncomingFile) -> None:
+        received.append(b"".join([chunk async for chunk in upload]))
+
+    async def slow_body() -> AsyncIterator[bytes]:
+        yield b'--b\r\nContent-Disposition: form-data; name="file"; filename="a"\r\n\r\n'
+        for _ in range(2):
+            yield b"x" * 2000  # enough that the sink gets it now, and waits for the next
+            await asyncio.sleep(0.5)  # longer than the sink's timeout
+        yield b"\r\n--b--\r\n"
+
+    gateway = make_gateway(sink, timeout=0.3)
+    issued = await gateway.issue("sink")
+    async with client_for(gateway) as client:
+        response = await client.post(
+            issued.upload_url,
+            content=slow_body(),
+            headers={"Content-Type": "multipart/form-data; boundary=b"},
+        )
+    assert response.json()["status"] == "completed"
+    assert received == [b"x" * 4000]
+
+
 async def test_a_failure_before_the_file_part_never_calls_the_sink() -> None:
     recorder = Recorder()
     gateway = make_gateway(recorder)
@@ -457,6 +505,39 @@ async def test_filesystem_sink_leaves_nothing_after_a_disconnect(tmp_path: Path)
     await asyncio.sleep(0.05)
     assert (await gateway.status(issued.record.id))["status"] == "failed"
     assert listing(tmp_path) == []
+
+
+@pytest.mark.parametrize("stem", ["a", "\u00e9"])
+@pytest.mark.parametrize("template", ["{id}-{filename}", "{filename}-{id}"])
+async def test_filesystem_sink_takes_the_longest_filename(
+    tmp_path: Path, template: str, stem: str
+) -> None:
+    # 255 bytes is the most a file name can be, and the filename alone may use them all.
+    gateway = make_gateway(filesystem(tmp_path, name_template=template))
+    names = []
+    async with client_for(gateway) as client:
+        for _ in range(2):
+            issued = await gateway.issue("sink")
+            response = await send(client, issued.upload_url, b"hello", filename=stem * 300 + ".txt")
+            assert response.status_code == 200, response.text
+            names.append(issued.record.id)
+    stored = sorted(p.name for p in tmp_path.iterdir())
+    assert len(stored) == 2
+    for name in stored:
+        assert len(name.encode()) <= 255
+        assert ".txt" in name
+        assert sum(record_id in name for record_id in names) == 1
+
+
+async def test_filesystem_sink_refuses_a_template_with_no_room_for_the_filename(
+    tmp_path: Path,
+) -> None:
+    gateway = make_gateway(filesystem(tmp_path, name_template="x" * 255 + "{filename}"))
+    issued = await gateway.issue("sink")
+    async with client_for(gateway) as client:
+        response = await send(client, issued.upload_url, b"hello", filename="report.txt")
+    assert (response.status_code, response.json()["error"]) == (502, "sink_failed")
+    assert list(tmp_path.iterdir()) == []
 
 
 async def test_filesystem_sink_never_replaces_an_existing_file(tmp_path: Path) -> None:

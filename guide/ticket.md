@@ -42,7 +42,10 @@ writers and exactly one sees a row change. `RedisStore` is for a server behind a
 balancer, where the upload almost never arrives at the replica that issued the ticket:
 redemption is a Lua script, because no single Redis command does compare-and-swap on a
 hash field. All three were checked with fifty concurrent redemptions of one ticket and
-one winner. The `Store` protocol is seven methods. Bring your own for anything else.
+one winner. The `Store` protocol is seven methods. Bring your own for anything else. Its
+`finish` may be called again for the same upload, and has to leave a record that already
+has an end as it is, or a claimed file could be claimed twice. It returns the record as it
+now stands. `None` means the record is gone, and the upload fails as `not_recorded`.
 
 `SqliteStore` keeps one connection per thread on a small pool of its own (`threads=`,
 2 by default) and serializes writes within a process, so concurrent calls queue
@@ -57,14 +60,27 @@ pip install "mcp-upload[mcp,redis]"
 
 ```python
 from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
+from redis.exceptions import ConnectionError, TimeoutError
+
 from mcp_upload.redis_store import RedisStore
 
-pool = BlockingConnectionPool.from_url("redis://localhost:6379/0", max_connections=64)
+pool = BlockingConnectionPool.from_url(
+    "redis://localhost:6379/0",
+    max_connections=64,
+    retry=Retry(ExponentialBackoff(cap=1, base=0.05), 5),
+    retry_on_error=[ConnectionError, TimeoutError],
+)
 store = RedisStore(Redis(connection_pool=pool))
 ```
 
 Use a blocking pool. With redis-py's default pool, a burst past its connection limit
 raises instead of waiting: in a test of 400 simultaneous uploads, 300 failed with 500.
+Set the retry as shown, because a pool you build yourself has none. If the connection
+drops after Redis ran a script and before the answer arrives, the client sends the script
+again. Since 1.3.0 a repeated call gets the first one's answer. Before that, its only
+caller was told that the ticket was used or the file was taken.
 
 Two things it does deliberately. The Redis key TTL is the retention window and never
 the redemption deadline, because expiring the key at the redemption deadline is what
@@ -104,7 +120,8 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
    two same-named parts are how a request passes validation on one and delivers the
    other. Filenames are reduced to a base name before forwarding, and a part without
    one is named `upload`.
-6. The terminal state is recorded.
+6. The terminal state is recorded. While the store is failing the gateway keeps trying for
+   15 seconds before it answers, and it says `completed` only once the record is stored.
 
 | Code | HTTP | Meaning |
 |---|---|---|
@@ -124,10 +141,11 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `invalid_media_type` | 400 | Declared type is not a valid `type/subtype`, or its parameters are malformed. Ticket untouched on a raw upload. |
 | `unsupported_media_type` | 415 | Declared type not in the accept list. Ticket untouched on a raw upload. |
 | `client_disconnected` | 400 | Recorded on the record. No response reaches the client. |
-| `abandoned` | (status only) | The process streaming the upload died. Reported once `upload_timeout` plus 30 s has passed. |
+| `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels a running upload, as [a clean shutdown](deploying.md#what-to-supply) can. If the process was killed, reported once `upload_timeout` plus 30 s has passed. |
+| `not_recorded` | 500 | Your backend took the file, but the store did not confirm the outcome within 15 seconds. [What to do with the file](usage.md#after-an-upload). |
 | `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed |
 | `upstream_closed_early` | 502 | The backend answered, or a sink returned, before the end of the upload |
-| `sink_failed` | 502 | A sink raised, or did not return within the destination's `timeout` after the body ended. Never echoed. |
+| `sink_failed` | 502 | A sink raised, or spent longer than the destination's `timeout` on one chunk or on finishing after the body ended. Never echoed. |
 
 ## Streaming
 

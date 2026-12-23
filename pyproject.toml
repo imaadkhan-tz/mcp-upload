@@ -30,6 +30,9 @@ dependencies = [
   "starlette>=1.0",
   "httpx>=0.28",
   "streaming-form-data>=2.0",
+  # Compares a token's resource with this server's the way the MCP SDK does. Both
+  # frameworks need it already, at this version or later.
+  "pydantic>=2.12",
   # For TypedDict on Python 3.11, where pydantic (used by the MCP SDK for tool output
   # schemas) does not accept the standard library one.
   "typing-extensions>=4.5; python_version < '3.12'",

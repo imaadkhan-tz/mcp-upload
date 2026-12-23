@@ -25,7 +25,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 
 class Status(enum.StrEnum):
@@ -34,6 +34,21 @@ class Status(enum.StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     CLAIMED = "claimed"
+
+
+class AnyOwner(enum.Enum):
+    """The type of ``ANY_OWNER``."""
+
+    ANY_OWNER = "any owner"
+
+
+#: Passed as ``owner`` to look a record up whoever it belongs to. For the server's own
+#: code, never for a question that came from a user. It is not ``None``, because ``None``
+#: is what a request without an identity gives.
+ANY_OWNER: Final = AnyOwner.ANY_OWNER
+
+#: The states a record can still be finished from. The rest already have an end.
+UNFINISHED = (Status.ISSUED, Status.REDEEMED)
 
 
 class RedeemError(enum.StrEnum):
@@ -121,6 +136,10 @@ class Record:
 
     def expired(self, now: datetime) -> bool:
         return now >= self.expires_at
+
+    def unusable(self, now: datetime) -> bool:
+        """True for a ticket that expired before anyone used it."""
+        return self.status is Status.ISSUED and self.expired(now)
 
     def redeemed(self, now: datetime) -> Record:
         return replace(self, status=Status.REDEEMED, redeemed_at=now)

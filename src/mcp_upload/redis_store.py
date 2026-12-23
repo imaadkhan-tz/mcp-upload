@@ -61,6 +61,7 @@ records the old way, and turn it off once no 0.4.0 replica is left.
 from __future__ import annotations
 
 import json
+import secrets
 from datetime import UTC, datetime
 from typing import Any
 
@@ -69,6 +70,7 @@ from redis.commands.core import AsyncScript
 from redis.typing import EncodableT
 
 from .tickets import (
+    UNFINISHED,
     ClaimError,
     Outcome,
     Record,
@@ -80,8 +82,14 @@ from .tickets import (
     load_outcome,
 )
 
+# A Redis client that loses the connection before a script's reply arrives sends the
+# script again, and redis-py does so by default. The first run may have gone through, so
+# without care the only caller is told that someone else won. Redeem and claim therefore
+# carry an id made up for the call and store it with the flip: a script that finds its
+# own id is a repeat of the call that won, and gives the same answer.
+
 # KEYS[1] is the record hash. ARGV is (issued status, now, redeemed status, server
-# clock flag). Returns the flat hash on success, or a bare error string. With the flag
+# clock flag, call id). Returns the flat hash on success, or a bare error string. With the flag
 # set, the expiry is compared against Redis's own clock instead of the caller's, so
 # replicas whose clocks disagree still agree on when a ticket expires. TIME before a
 # write is allowed because scripts replicate their effects, the default since Redis 5.
@@ -91,6 +99,9 @@ if not status then
     return 'not_found'
 end
 if status ~= ARGV[1] then
+    if status == ARGV[3] and redis.call('HGET', KEYS[1], 'redeem_call') == ARGV[5] then
+        return redis.call('HGETALL', KEYS[1])
+    end
     return 'already_used'
 end
 local now = tonumber(ARGV[2])
@@ -102,11 +113,13 @@ local expires = tonumber(redis.call('HGET', KEYS[1], 'expires_at'))
 if expires == nil or now >= expires then
     return 'expired'
 end
-redis.call('HSET', KEYS[1], 'status', ARGV[3], 'redeemed_at', ARGV[2])
+redis.call('HSET', KEYS[1], 'status', ARGV[3], 'redeemed_at', ARGV[2], 'redeem_call', ARGV[5])
 return redis.call('HGETALL', KEYS[1])
 """
 
-# KEYS[1] is the record hash. ARGV is (record id, status, outcome json, finished_at).
+# KEYS[1] is the record hash. ARGV is (record id, status, outcome json, finished_at, then
+# the statuses a record can be finished from). A record with an end keeps it, because a
+# repeat must not undo a claim made since.
 # Writing to a key that has already expired would recreate it as a hash with no TTL
 # that is never reaped, so the check and the write happen in one step. The check is on
 # the id rather than mere existence, so a stale id-to-hash mapping can never write
@@ -115,23 +128,30 @@ _FINISH_LUA = """
 if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then
     return 0
 end
-redis.call('HSET', KEYS[1], 'status', ARGV[2], 'outcome', ARGV[3], 'finished_at', ARGV[4])
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == ARGV[5] or status == ARGV[6] then
+    redis.call('HSET', KEYS[1], 'status', ARGV[2], 'outcome', ARGV[3], 'finished_at', ARGV[4])
+end
 return redis.call('HGETALL', KEYS[1])
 """
 
-# KEYS[1] is the record hash. ARGV is (record id, completed status, claimed status, now).
+# KEYS[1] is the record hash. ARGV is (record id, completed status, claimed status, now,
+# call id).
 _CLAIM_LUA = """
 if redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then
     return 'not_found'
 end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == ARGV[3] then
+    if redis.call('HGET', KEYS[1], 'claim_call') == ARGV[5] then
+        return redis.call('HGETALL', KEYS[1])
+    end
     return 'already_claimed'
 end
 if status ~= ARGV[2] then
     return 'not_completed'
 end
-redis.call('HSET', KEYS[1], 'status', ARGV[3], 'claimed_at', ARGV[4])
+redis.call('HSET', KEYS[1], 'status', ARGV[3], 'claimed_at', ARGV[4], 'claim_call', ARGV[5])
 return redis.call('HGETALL', KEYS[1])
 """
 
@@ -308,6 +328,7 @@ class RedisStore:
                 repr(now.timestamp()),
                 Status.REDEEMED.value,
                 self._server_clock,
+                secrets.token_hex(8),
             ],
         )
         if isinstance(result, (bytes, str)):
@@ -327,6 +348,7 @@ class RedisStore:
                 status.value,
                 json.dumps(dump_outcome(outcome)),
                 repr(now.timestamp()),
+                *(s.value for s in UNFINISHED),
             ],
         )
         if not isinstance(result, list):
@@ -339,7 +361,13 @@ class RedisStore:
             return ClaimError.NOT_FOUND
         result = await self._claim(
             keys=[key],
-            args=[record_id, Status.COMPLETED.value, Status.CLAIMED.value, repr(now.timestamp())],
+            args=[
+                record_id,
+                Status.COMPLETED.value,
+                Status.CLAIMED.value,
+                repr(now.timestamp()),
+                secrets.token_hex(8),
+            ],
         )
         if isinstance(result, (bytes, str)):
             return _CLAIM_ERRORS.get(_text(result), ClaimError.NOT_FOUND)

@@ -21,7 +21,10 @@ import pytest
 from starlette.applications import Starlette
 
 from mcp_upload import (
+    ANY_OWNER,
+    ClaimRefused,
     Destination,
+    FileReferenceError,
     IncomingFile,
     Issued,
     MemoryStore,
@@ -30,11 +33,13 @@ from mcp_upload import (
     Status,
     UnknownDestination,
     UploadGateway,
+    resolve_file,
 )
 from mcp_upload.multipart import parse_content_type, sanitize_filename
 from mcp_upload.telemetry import Telemetry
 from tests.conftest import BASE_URL, Upstream, multipart
 
+FILE = ("file", "a.txt", b"hello", "text/plain")
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
 
 
@@ -848,3 +853,41 @@ async def test_backend_gets_one_content_type_however_the_author_spelled_theirs(
     expected = "text/plain" if encoding == "raw" else "multipart/form-data"
     assert [v.split(";")[0] for v in sent.get_list("content-type")] == [expected]
     assert sent["x-key"] == "k"
+
+
+@pytest.mark.parametrize("call", ["status", "claim", "resume", "resolve", "resolve unclaimed"])
+async def test_no_identity_is_not_every_identity(
+    gateway: UploadGateway, client: httpx.AsyncClient, call: str
+) -> None:
+    # current_principal() is None for a call with no token. Passed on as the owner, it
+    # must not open every user's files.
+    owned = await issue(gateway, owner="alice")
+    another = await issue(gateway, owner="alice")
+    shared = await issue(gateway)
+    for issued in (owned, another, shared):
+        assert (await post(client, issued.upload_url, [FILE])).status_code == 200
+
+    async def sees(issued: Issued, **owner: Any) -> bool:
+        if call == "status":
+            return (await gateway.status(issued.record.id, **owner))["status"] != "unknown"
+        if call == "resume":
+            return await gateway.resume(issued.record.id, issued.secret, **owner) is not None
+        try:
+            if call == "claim":
+                await gateway.claim(issued.record.id, **owner)
+            else:
+                claim = call == "resolve"
+                await resolve_file(gateway, gateway.uri(issued.record.id), claim=claim, **owner)
+        except (ClaimRefused, FileReferenceError) as refused:
+            assert getattr(refused.reason, "value", refused.reason) == "not_found"
+            return False
+        return True
+
+    assert not await sees(owned, owner=None)
+    assert not await sees(owned, owner="bob")
+    assert await sees(shared, owner=None)  # it was issued without an owner
+    # The server's own code, which asks for no user, says so or passes nothing.
+    assert await sees(owned, owner=ANY_OWNER)
+    assert await sees(another)
+    if call not in ("claim", "resolve"):  # those two work once per file
+        assert await sees(owned, owner="alice")

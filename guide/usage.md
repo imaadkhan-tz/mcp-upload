@@ -76,7 +76,7 @@ from mcp_upload.types import AwaitingUpload, UploadStatus
 registry = Registry(
     Destination(
         name="reports",
-        url="https://api.internal/reports/{filename}",
+        url="https://api.internal/reports/{id}/{filename}",
         method="PUT",
         max_size=50 * 1024 * 1024,
         accept=("application/pdf", "text/*"),
@@ -414,10 +414,23 @@ without polling:
 async def ingest(record: Record) -> None:
     if record.status is Status.COMPLETED:
         await queue.put(record.id)
+    elif record.outcome.error == "not_recorded":
+        await unsure.put(record.id)  # the backend has this file, see below
 
 
 gateway = UploadGateway(..., on_complete=ingest)
 ```
+
+`not_recorded` means the store didn't confirm the outcome in time. The write may still have
+gone through, so don't delete the file yet. Ask `gateway.status(record.id)` once
+`upload_timeout` plus 30 seconds has passed since the upload began. If it says
+`completed`, a tool can claim the file, so keep it. Anything else means no tool can.
+
+**It can be missed.** The hook runs once, in the same process, with no retry. If the
+process dies between the response and the hook, or the hook raises, the file is at your
+backend and nothing calls the hook again. It doesn't run for an upload the server cancels. When the work must happen, have the backend or
+the sink queue it before it returns, since the upload only counts as completed after
+that.
 
 With the OpenTelemetry API installed (the official SDK depends on it, and the `otel`
 extra installs it otherwise) and an SDK configured, the gateway emits a span per upload and metrics
@@ -494,7 +507,10 @@ async def save_report(
 - **`owner`** is required on a gateway with `authenticate=`. Set it on any other too, so
   that only the user who started the upload can finish it.
 - **`once=True`**, the default, lets one call use the files. A repeat gets -32602 and the
-  tool doesn't run again. Pass `once=False` for a tool that is safe to repeat.
+  tool doesn't run again. Pass `once=False` for a tool that is safe to repeat. The files
+  are marked used before your code runs, so if the tool fails after `receive`, the user has
+  to attach them again. For work that must not be lost, save a job under `record_id` first
+  and do the rest from the job, or pass `once=False` and make the work safe to repeat.
 - **`state_ttl` and `RequestStateSecurity(ttl=...)`** have to match. The SDK's default,
   and this library's, is ten minutes. A target works for two thirds of it. A server
   running as more than one process needs a shared key and a shared store.
@@ -759,8 +775,9 @@ The wire shapes in `mcp_files` and `fastmcp_files` follow the official files ext
 which is an [open draft](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3635).
 When it changes, the library will follow it in a minor release and say so in the
 changelog. `files/authorizeUpload`, `FileValue` and `FileTransferDescriptor` follow
-SEP-2631, which is closed, so they stay as they are. Everything else changes only in a
-major release.
+SEP-2631, which is closed, so they stay as they are. A security or bug fix may change
+behavior in a minor release, and the changelog says what to check. Everything else changes
+only in a major release.
 
 ## Running the example
 

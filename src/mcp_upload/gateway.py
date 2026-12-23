@@ -14,7 +14,8 @@ The order of operations on a POST is the whole design:
    bytes are hashed, and they are forwarded to the destination through a bounded queue
    so a slow backend or sink throttles the client instead of filling memory. The
    gateway itself writes nothing to disk.
-5. Record the terminal state on the surviving record so it can be looked up later.
+5. Record the terminal state on the surviving record so it can be looked up later. The
+   uploader hears "completed" only once that is stored.
 
 By default the endpoint asks for no session, header or OAuth token. The ticket is the
 authorization. That is safe only because the ticket is 256 bits of CSPRNG entropy,
@@ -39,7 +40,7 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -70,6 +71,8 @@ from .sinks import IncomingFile, UploadAborted
 from .store import Store, StoreFull
 from .telemetry import Telemetry
 from .tickets import (
+    ANY_OWNER,
+    AnyOwner,
     ClaimError,
     Constraints,
     Outcome,
@@ -116,6 +119,11 @@ _MAX_EPILOGUE = 64 * 1024
 # few hundred bytes. Past this the parser's value is used, as it was before 1.0.2.
 _MAX_PART_HEAD = 16 * 1024
 
+# How many seconds to keep trying to record how an upload ended while the store fails.
+# The uploader waits meanwhile, so it is short, but it outlasts a restart of Redis and
+# SqliteStore's own ten second wait for a lock.
+_RECORD_FOR = 15.0
+
 # Every failure the endpoint can report, and the HTTP status it maps to. Backend error
 # text is never passed through; a backend failure becomes one of these codes.
 ERROR_STATUS: dict[str, int] = {
@@ -144,6 +152,8 @@ ERROR_STATUS: dict[str, int] = {
     "upstream_closed_early": 502,
     "sink_failed": 502,
     "store_full": 503,
+    # The destination took the file, but the store could not record it.
+    "not_recorded": 500,
     "misconfigured": 500,
     "internal": 500,
     # Only on a gateway built with ``authenticate``. Each is decided before the ticket
@@ -315,10 +325,16 @@ class UploadGateway:
         self._queue_size = queue_size
         self._max_in_flight = max_in_flight
         self._in_flight = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
         self._stall_timeout = None if stall_timeout is None else stall_timeout.total_seconds()
         self._stall_min_bytes = stall_min_bytes
         self._upload_timeout = None if upload_timeout is None else upload_timeout.total_seconds()
         self._on_complete = on_complete
+        # Outcomes on their way to the store. Tasks of their own, so that cancelling a
+        # request cannot lose one. Held here because the event loop keeps only weak
+        # references, and so that aclose can wait for them.
+        self._recording: set[asyncio.Task[bool]] = set()
         self._telemetry = Telemetry(telemetry)
         self._raw_uploads = raw_uploads
         self._authenticate = authenticate
@@ -433,7 +449,11 @@ class UploadGateway:
         return Issued(record=record, secret=secret, upload_url=self.upload_url(secret))
 
     async def resume(
-        self, record_id: str, secret: str | None = None, *, owner: str | None = None
+        self,
+        record_id: str,
+        secret: str | None = None,
+        *,
+        owner: str | None | AnyOwner = ANY_OWNER,
     ) -> Issued | None:
         """The ``Issued`` for a ticket minted earlier, so a caller can describe the same
         upload again, for example when a client retries before uploading.
@@ -441,8 +461,8 @@ class UploadGateway:
         ``secret`` must be the ticket the record was issued with. It is checked against
         the stored hash, so a wrong one gets ``None`` rather than a URL. On a gateway
         with ``ticket_in_url=False`` no secret is needed. ``None`` also when the record
-        is unknown or bound to a different owner. The record may be in any state, and
-        the caller decides whether describing it again makes sense.
+        is unknown or not visible to ``owner``, as in ``status``. The record may be in
+        any state, and the caller decides whether describing it again makes sense.
         """
         record = await self._store.get(record_id)
         if record is None or not _visible(record, owner):
@@ -522,9 +542,14 @@ class UploadGateway:
             "upload": upload,
         }
 
-    async def status(self, record_id: str, *, owner: str | None = None) -> UploadStatus:
+    async def status(
+        self, record_id: str, *, owner: str | None | AnyOwner = ANY_OWNER
+    ) -> UploadStatus:
         """The state of a record. Pass ``owner`` whenever the question comes from a
-        user: a record bound to a different owner is then reported as unknown."""
+        user: a record bound to a different owner is then reported as unknown.
+
+        ``None`` is a user you could not identify, who sees only records issued without
+        an owner. Leaving ``owner`` out, or passing ``ANY_OWNER``, checks nothing."""
         record = await self._store.get(record_id)
         if record is None or not _visible(record, owner):
             return {"id": record_id, "status": "unknown"}
@@ -554,10 +579,10 @@ class UploadGateway:
         limit = timedelta(seconds=self._upload_timeout) + _ABANDON_GRACE
         return now > record.redeemed_at + limit
 
-    async def claim(self, record_id: str, *, owner: str | None = None) -> FileValue:
+    async def claim(self, record_id: str, *, owner: str | None | AnyOwner = ANY_OWNER) -> FileValue:
         """Take a completed upload for use, once. The first claim wins and every later
         one raises ``ClaimRefused``, so two tool calls naming the same file cannot both
-        act on it. A record bound to another owner is refused as unknown."""
+        act on it. A record ``owner`` may not see, as in ``status``, is refused as unknown."""
         record = await self._store.get(record_id)
         if record is None or not _visible(record, owner):
             raise ClaimRefused(ClaimError.NOT_FOUND)
@@ -581,6 +606,16 @@ class UploadGateway:
         return value
 
     async def aclose(self) -> None:
+        """Wait for uploads to end and for their outcomes to be recorded, 15 seconds at
+        most, then close the HTTP client unless it is yours. Call it at shutdown, before
+        closing the store."""
+        # A server that has cancelled its requests does not wait for them, so they may
+        # not have come as far as recording yet.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_RECORD_FOR):
+                await self._idle.wait()
+                if self._recording:
+                    await asyncio.wait(self._recording)
         if self._owns_http:
             await self._http.aclose()
 
@@ -664,10 +699,13 @@ class UploadGateway:
         if self._max_in_flight is not None and self._in_flight >= self._max_in_flight:
             return self._error_response(request, None, "too_many_uploads")
         self._in_flight += 1
+        self._idle.clear()
         try:
             return await self._ingest_in_slot(request, secret, raw)
         finally:
             self._in_flight -= 1
+            if not self._in_flight:
+                self._idle.set()
 
     async def _ingest_in_slot(self, request: Request, secret: str, raw: bool) -> Response:
         principal: str | None = None
@@ -735,23 +773,72 @@ class UploadGateway:
         # Steps 4 and 5.
         started = time.monotonic()
         with self._telemetry.upload(redeemed.id, dest.name) as span:
-            status, outcome = await self._forward(request, redeemed, dest, raw_file)
-            self._telemetry.finished(
-                span,
-                dest.name,
-                "completed" if status is Status.COMPLETED else outcome.error or "internal",
-                outcome.size,
-                time.monotonic() - started,
-            )
-        final = await self._store.finish(redeemed.id, status, outcome, self._clock())
-        if final is None:
-            final = redeemed.finished(status, outcome, self._clock())
+            try:
+                status, outcome = await self._forward(request, redeemed, dest, raw_file)
+            except asyncio.CancelledError:
+                # The server is stopping, or a middleware gave up on the request. Say so
+                # now, or the record reads "redeemed" until upload_timeout has passed.
+                self._record(redeemed.id, Status.FAILED, Outcome(error="abandoned"), self._clock())
+                raise
+            now = self._clock()
+            recorded = True
+            try:
+                recorded = await asyncio.shield(self._record(redeemed.id, status, outcome, now))
+            finally:  # also when the request is cancelled here, which loses only the answer
+                if status is Status.COMPLETED and not recorded:
+                    # The destination has the file, but the store never confirmed it, so
+                    # nobody can count on it. The hook gets the size and name too.
+                    status, outcome = Status.FAILED, replace(outcome, error="not_recorded")
+                self._telemetry.finished(
+                    span,
+                    dest.name,
+                    "completed" if status is Status.COMPLETED else outcome.error or "internal",
+                    outcome.size,
+                    time.monotonic() - started,
+                )
+        final = redeemed.finished(status, outcome, now)
         request.state.mcp_upload_final = final
         if status is Status.COMPLETED:
             logger.info("completed %s: %d bytes to %s", final.id, outcome.size, dest.name)
             return self._success_response(request, final)
         details = dict(outcome.details) if outcome.details else None
         return self._error_response(request, final, outcome.error or "internal", details)
+
+    def _record(
+        self, record_id: str, status: Status, outcome: Outcome, now: datetime
+    ) -> asyncio.Task[bool]:
+        """Start storing how an upload ended. The task says whether it was stored."""
+        task = asyncio.create_task(self._store_end(record_id, status, outcome, now))
+        self._recording.add(task)
+        task.add_done_callback(self._recording.discard)
+        return task
+
+    async def _store_end(
+        self, record_id: str, status: Status, outcome: Outcome, now: datetime
+    ) -> bool:
+        delay = 0.1
+        failure: Exception | None = None
+        try:
+            async with asyncio.timeout(_RECORD_FOR):
+                while True:
+                    try:
+                        stored = await self._store.finish(record_id, status, outcome, now)
+                    except Exception as exc:
+                        # Any store may be behind this, so any error may be temporary.
+                        # Repeating is safe: finish leaves a record with an end alone.
+                        logger.warning("could not record %s, trying again: %r", record_id, exc)
+                        failure = exc
+                    else:
+                        if stored is None:
+                            logger.error("%s ended %s, but its record is gone", record_id, status)
+                        return stored is not None
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 2.0)
+        except TimeoutError:
+            logger.error(
+                "%s ended %s, but the store did not confirm it", record_id, status, exc_info=failure
+            )
+            return False
 
     async def _authenticated(self, request: Request) -> tuple[Response | None, str | None]:
         """The principal the request proves, or the refusal to send instead."""
@@ -854,6 +941,16 @@ class UploadGateway:
                 upstream_status=exc.upstream_status,
                 details=exc.details,
             )
+        except Exception:
+            # A bug, or an error from the HTTP client that is not one of httpx's own. The
+            # ticket is spent, so the record needs an end and the uploader an answer.
+            logger.exception("the upload of %s failed unexpectedly", record.id)
+            return Status.FAILED, Outcome(
+                size=target.size,
+                filename=target.filename,
+                media_type=target.media_type,
+                error="internal",
+            )
         finally:
             watchdog.cancel()
             if not pump.done():
@@ -914,6 +1011,29 @@ class UploadGateway:
         sink = dest.sink
         if sink is None:  # pragma: no cover - the caller checked
             raise UploadError("misconfigured")
+        loop = asyncio.get_running_loop()
+        # The watchdog bounds the client, and this bounds the sink, so one stuck in its own
+        # I/O cannot hold a slot. It has dest.timeout to come back for the next chunk, as a
+        # backend has to take one, and the clock stops while it waits for the client. Once
+        # the body stops arriving, ended or failed, it has dest.timeout to finish.
+        bound = asyncio.timeout(dest.timeout)
+
+        def allow(seconds: float | None) -> None:
+            with contextlib.suppress(RuntimeError):  # it has already run out
+                bound.reschedule(None if seconds is None else loop.time() + seconds)
+
+        def arm(_: object) -> None:
+            allow(dest.timeout)
+
+        async def read() -> bytes | None:
+            if not pump.done():
+                allow(None)
+            try:
+                return await stream.read_for_sink()
+            finally:
+                if not pump.done():
+                    allow(dest.timeout)
+
         incoming = IncomingFile(
             record_id=record.id,
             destination=dest.name,
@@ -921,19 +1041,10 @@ class UploadGateway:
             media_type=media_type,
             expected_size=record.constraints.expected_size,
             expected_sha256=record.constraints.expected_sha256,
-            read=stream.read_for_sink,
+            read=read,
         )
-        loop = asyncio.get_running_loop()
         try:
-            # The watchdog bounds the client. Once the body stops arriving, ended or
-            # failed, the sink has dest.timeout to finish, as a backend has its read
-            # timeout, so a sink stuck in its own I/O cannot hold a slot forever.
-            async with asyncio.timeout(None) as bound:
-
-                def arm(_: object) -> None:
-                    with contextlib.suppress(RuntimeError):
-                        bound.reschedule(loop.time() + dest.timeout)
-
+            async with bound:
                 pump.add_done_callback(arm)
                 try:
                     await sink(incoming)
@@ -1439,8 +1550,8 @@ def _expected_sha256(digest: FileDigest | str | None) -> str | None:
     return sha256_hex(digest["value"])
 
 
-def _visible(record: Record, owner: str | None) -> bool:
-    return owner is None or record.owner is None or record.owner == owner
+def _visible(record: Record, owner: str | None | AnyOwner) -> bool:
+    return owner is ANY_OWNER or record.owner is None or record.owner == owner
 
 
 def _owned_by(record: Record, principal: str | None, *, strict: bool) -> bool:
