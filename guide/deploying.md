@@ -33,6 +33,24 @@ What the library cannot do for you.
   backend credential goes if one is needed. It stays in memory and is never logged or
   returned. A sink runs in the server's event loop: anything blocking belongs in a
   thread, as the filesystem sink does.
+- **Your public host name, on the official SDK.** `streamable_http_app()` accepts only local
+  names in the `Host` header unless told otherwise. Behind a proxy or tunnel that passes
+  yours on, every MCP request gets 421 `Invalid Host header`. Name it:
+
+  ```python
+  from mcp.server.transport_security import TransportSecuritySettings
+
+  app = mcp.streamable_http_app(
+      transport_security=TransportSecuritySettings(
+          allowed_hosts=["mcp.example.com"],
+          allowed_origins=["https://mcp.example.com"],
+      )
+  )
+  ```
+
+  Requests from a web page carry an `Origin`, so list the origins of any that call your
+  server. The upload links don't go through this check, and FastMCP's `http_app()` accepts
+  any host by default.
 - **A proxy that lets uploads through.** nginx refuses bodies over 1 MB unless told
   otherwise. It also saves each upload to its own disk before the gateway sees any of it,
   so the gateway can't refuse one early or notice a slow client. Set this for the upload

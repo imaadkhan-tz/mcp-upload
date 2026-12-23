@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Found by testing with Claude, as a connector added by its URL.
+
+- **Fixed: continuing before the upload showed the same request again**, with no hint that
+  the file was missing. `ask_for_upload` now says that no file has arrived yet, or that it
+  is still arriving. The link and the ticket stay the same.
+- After an upload the page tells people they can go back to the app.
+- The guide says how to serve the official SDK
+  [on a public host name](guide/deploying.md#what-to-supply). By default it refuses every
+  request there with 421.
+
 ## 1.4.0 (2026-12-23)
 
 The upload page, tested in Chrome, Firefox and WebKit behind nginx and Caddy.
