@@ -37,7 +37,7 @@ from mcp_upload.types import AwaitingUpload, UploadStatus
 
 reports = Destination(
     name="reports",
-    url="https://api.internal/reports/{filename}",
+    url="https://api.internal/reports/{id}/{filename}",  # {id} keeps two uploads apart
     max_size=50 * 1024 * 1024,  # no limit unless you set one
 )
 gateway = UploadGateway(

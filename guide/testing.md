@@ -13,13 +13,13 @@ on one machine:
 | Guarantee | Attack | Result |
 |---|---|---|
 | Part headers cannot exhaust memory | A 64 MiB part header, `max_size` 1 MiB | Refused after 2 MiB, gateway at 56 MB |
-| Slow clients cannot hold every slot | 32 slow clients against 40 honest uploads | 28 honest uploads completed, slow clients cut at 35 s |
+| A stalled client is cut off | 32 clients sending one byte every 5 s against 40 honest uploads | 28 honest uploads completed, slow clients cut at 35 s |
 | The concurrency cap holds | A burst against `max_in_flight=8` | 8 at the backend at once |
 | A completed upload has exactly the bytes sent | 3,000 randomized multipart bodies | 0 completed with wrong bytes |
 | Bytes that differ from a declared size or digest are never committed | 100 wrong digests and 50 wrong sizes | All refused, none committed |
 | Another user cannot see or claim your file | 50 lookups by another user, and their claims | 0 leaks, no claim won |
 | A ticket is redeemed once and a file is claimed once | 100 simultaneous posts of one ticket to two gateway processes sharing one Redis, and concurrent claims | One winner each |
-| A crashed upload still gets an answer | A gateway killed mid-upload | `abandoned` 33 s after restart |
+| A crashed upload still gets an answer | A gateway killed mid-upload, with `upload_timeout` set to 2 s | `abandoned` 33 s after the upload began. It takes `upload_timeout` plus 30 s, so about an hour with the default |
 | The files extension works end to end | 50 concurrent good flows, plus several files per call, 8 second calls at once, altered bytes, missing bytes, changed arguments and clients without the extension | 130 of 130 on each framework, with PUT and with form uploads |
 | SEP-2631 works end to end | 50 concurrent good flows, plus mismatched, oversize, repeated and other-owner flows | 90 of 90 on each framework |
 

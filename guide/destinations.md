@@ -15,6 +15,10 @@ time and percent-encoded. `encoding="raw"` (the default) sends the bytes as the
 request body with the file's media type. `encoding="multipart"` wraps them in a
 single-part form body under `field_name` for backends that expect a form upload.
 
+Put `{id}` in the URL. It is different for every upload. With `{filename}` alone, two
+people who each send a `report.pdf` get the same URL, and on a backend that stores a PUT
+under its path the second file replaces the first.
+
 Tools pick a destination by name. There is no way to pass a URL, a host or a path
 from a tool argument, and that is deliberate. Letting a model hand the server a URL to
 fetch is a request forgery. Letting it hand the server a URL to stream a file into is

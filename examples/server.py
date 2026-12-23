@@ -29,7 +29,8 @@ BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8001")
 registry = Registry(
     Destination(
         name="files",
-        url=f"{BACKEND_URL}/files/{{filename}}",
+        # {id} is different for every upload, so two files with one name are both kept.
+        url=f"{BACKEND_URL}/files/{{id}}-{{filename}}",
         method="PUT",
         max_size=100 * 1024 * 1024,
     )

@@ -76,7 +76,7 @@ from mcp_upload.types import AwaitingUpload, UploadStatus
 registry = Registry(
     Destination(
         name="reports",
-        url="https://api.internal/reports/{filename}",
+        url="https://api.internal/reports/{id}/{filename}",
         method="PUT",
         max_size=50 * 1024 * 1024,
         accept=("application/pdf", "text/*"),
@@ -419,6 +419,12 @@ async def ingest(record: Record) -> None:
 gateway = UploadGateway(..., on_complete=ingest)
 ```
 
+**It can be missed.** The hook runs once, in the same process, with no retry. If the
+process dies between the response and the hook, or the hook raises, the file is at your
+backend and nothing calls the hook again. When the work must happen, have the backend or
+the sink queue it before it returns, since the upload only counts as completed after
+that.
+
 With the OpenTelemetry API installed (the official SDK depends on it, and the `otel`
 extra installs it otherwise) and an SDK configured, the gateway emits a span per upload and metrics
 for tickets issued, uploads by outcome, bytes and duration, under the scope
@@ -494,7 +500,10 @@ async def save_report(
 - **`owner`** is required on a gateway with `authenticate=`. Set it on any other too, so
   that only the user who started the upload can finish it.
 - **`once=True`**, the default, lets one call use the files. A repeat gets -32602 and the
-  tool doesn't run again. Pass `once=False` for a tool that is safe to repeat.
+  tool doesn't run again. Pass `once=False` for a tool that is safe to repeat. The files
+  are marked used before your code runs, so if the tool fails after `receive`, the user has
+  to attach them again. For work that must not be lost, save a job under `record_id` first
+  and do the rest from the job, or pass `once=False` and make the work safe to repeat.
 - **`state_ttl` and `RequestStateSecurity(ttl=...)`** have to match. The SDK's default,
   and this library's, is ten minutes. A target works for two thirds of it. A server
   running as more than one process needs a shared key and a shared store.

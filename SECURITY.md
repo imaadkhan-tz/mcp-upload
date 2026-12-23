@@ -43,7 +43,7 @@ Who can reach what, and what each of them can do:
 | Actor | Has | Can | Cannot |
 |---|---|---|---|
 | Anyone on the network | The endpoint URL | Fetch the upload page, send requests | Guess a ticket (256 bits), learn anything from refusals beyond an error code. With `authenticate` set, learn whether a ticket or record exists without a valid token |
-| Holder of a valid ticket, usually the user or an agent acting for them | One upload URL | Upload one file to the one destination the ticket names, within its size, type and digest limits | Upload twice, choose the destination, read any file back, hold a slot by sending slowly, exhaust memory with oversized part headers |
+| Holder of a valid ticket, usually the user or an agent acting for them | One upload URL | Upload one file to the one destination the ticket names, within its size, type and digest limits | Upload twice, choose the destination, read any file back, exhaust memory with oversized part headers, keep a slot after it stalls |
 | Holder of an upload URL in bearer-only mode, such as anyone who read a transcript | A record id | Nothing without the owner's token | Upload, since the URL carries no secret |
 | Holder of a token issued for another service by the same authorization server, in either bearer mode | A token the shared verifier accepts, whose resource is not this server | Nothing, when the authenticator is built from settings with `validate_token_resource=True` or given `resource` | Upload or spend a ticket: 401 `invalid_token`, `wrongResource` |
 | Holder of a valid token for this server without a scope it requires, in either bearer mode | A token the MCP endpoint refuses with 403 `insufficient_scope` | Nothing, when the authenticator has the server's required scopes | Upload or spend a ticket: 403 `insufficient_scope`, `insufficientScope` |
@@ -79,9 +79,12 @@ ceiling) run in the before-and-after comparisons for each release.
   token's audience is checked only if your verifier checks it. A verifier that sets no subject makes every user of one OAuth client the same
   principal, unless you pass a `principal` function that tells them apart.
 - **Rate limiting.** The library caps concurrent uploads per process with
-  `max_in_flight` (100 by default) and refuses beyond it with 503. Per-client rate
-  limiting, a cap across processes and request-size limits at the reverse proxy are
-  still yours to configure.
+  `max_in_flight` (100 by default) and refuses beyond it with 503. The cap is shared by
+  every user. A client that stalls is cut off, but one that sends just over 64 KiB every
+  30 seconds, about 2.2 kB/s, keeps its slot for up to `upload_timeout`, an hour by
+  default. So someone with enough tickets can fill the cap cheaply. Limits per user on
+  tickets and on uploads, a cap across processes and request-size limits at the reverse
+  proxy are yours to configure.
 - **Owners.** Pass `owner` when you issue tickets on a server with more than one user.
   Without it, anyone who learns a record id can read that file's name, size and
   digest.

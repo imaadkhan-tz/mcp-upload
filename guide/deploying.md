@@ -17,8 +17,14 @@ Four things the library cannot do for you.
   `max_in_flight` connections, or uploads queue for a connection after their tickets
   are spent. Slow clients are cut off by `stall_timeout` and `stall_min_bytes` and long
   ones by `upload_timeout`. Per-client rate limiting and a request size ceiling still
-  belong at your reverse proxy. Both stores cap the number of
-  records they hold (`max_records`) and sweep expired ones when full.
+  belong at your reverse proxy. The cap is shared by everyone: a client that sends just
+  over `stall_min_bytes` in every `stall_timeout` (about 2.2 kB/s with the defaults) keeps
+  its slot until `upload_timeout`, so limit how many uploads one user can run.
+- **Records.** `MemoryStore` and `SqliteStore` cap the number of records they hold
+  (`max_records`). When full they delete records older than `retention`, 24 hours by
+  default, and refuse new tickets if that frees nothing. A ticket nobody used counts until
+  then, so limit how many tickets one user can ask for. `RedisStore` has no cap: each key
+  expires after `retention`, and `maxmemory` on the server is the ceiling.
 - **Destinations.** A destination is an address inside your network, or a function
   in your process, that the server streams client-supplied bytes to. Register only
   endpoints and sinks built to receive uploads. `Destination.headers` is where a
@@ -29,7 +35,10 @@ Four things the library cannot do for you.
   names and outcome codes, never the ticket or the upload URL. Your access logs will
   hold the ticket URL, so scrub the path or accept that a leaked log yields tickets
   that work once and expire, in fifteen minutes by default and in two thirds of
-  `state_ttl` for the files extension.
+  `state_ttl` for the files extension. httpx logs the full URL of every request to a
+  backend at INFO, so raise the `httpx` logger to WARNING if a destination's URL holds a
+  secret. Don't log an `Issued` or a `Destination` either: printing one shows the ticket or
+  the backend's headers.
 
 ## Bearer tokens on uploads
 
