@@ -1,9 +1,9 @@
 """Wire shapes returned to MCP clients.
 
-These follow the vocabulary of the MCP file transfer proposal (SEP-2631): ``FileValue``
-for a file reference, ``FileTransferDescriptor`` for "where and how to send the bytes".
-A server built on this library then reads the same on the wire as the proposal, and if
-the proposal lands, adopting it is a change of plumbing rather than of shape.
+These follow the vocabulary of SEP-2631, the earlier MCP file transfer proposal:
+``FileValue`` for a file reference, ``FileTransferDescriptor`` for "where and how to send
+the bytes". The official files extension that replaced it has its own shapes, which
+``mcp_upload.adapters.mcp_files`` builds.
 
 Keys are camelCase because they are JSON, not Python. They are TypedDicts rather than
 models so the core has no dependency on a validation library; the MCP SDK builds a
@@ -29,6 +29,9 @@ else:
 #: extension in server capabilities, and it is the key under which this library puts
 #: anything of its own into a ``_meta`` object.
 EXTENSION_ID = "me.imaadkhan/upload-ticket"
+
+#: The official file uploads and downloads extension. See ``mcp_upload.adapters.mcp_files``.
+FILES_EXTENSION_ID = "io.modelcontextprotocol/files"
 
 
 class FileDigest(TypedDict):
