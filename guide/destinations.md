@@ -2,7 +2,7 @@
 
 Destinations: an HTTP backend, a function in your own process, or the ready-made
 filesystem sink, plus raw-body uploads and the browser upload page. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 ## Destinations
 
@@ -28,7 +28,7 @@ also holds back the end of the upstream body until the whole incoming request ha
 been parsed, so if something objectionable follows the file part, the backend sees an
 incomplete request rather than a committed upload. A backend should treat an
 incomplete body as a failed upload.
-[`examples/backend.py`](https://github.com/imaad786/mcp-upload/blob/main/examples/backend.py)
+[`examples/backend.py`](../examples/backend.py)
 shows the shape: write to a temporary name, rename on success, delete on an incomplete
 body.
 

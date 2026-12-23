@@ -1,12 +1,11 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme>=25.1"]
 build-backend = "hatchling.build"
 
 [project]
 name = "mcp-upload"
-dynamic = ["version"]
+dynamic = ["version", "readme"]
 description = "File uploads for MCP servers using short-lived upload tickets."
-readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -71,7 +70,7 @@ dev = [
 [tool.uv]
 # The build backend is not covered by the lockfile. Pinning it here means `uv build`
 # in the release workflow uses a known version rather than the newest on the day.
-build-constraint-dependencies = ["hatchling==1.32.0"]
+build-constraint-dependencies = ["hatchling==1.32.0", "hatch-fancy-pypi-readme==25.1.0"]
 
 [project.urls]
 Repository = "https://github.com/imaad786/mcp-upload"
@@ -79,6 +78,23 @@ Issues = "https://github.com/imaad786/mcp-upload/issues"
 
 [tool.hatch.version]
 path = "src/mcp_upload/__init__.py"
+
+# Links in the README are relative, so each GitHub copy of this repository links to
+# itself. PyPI does not resolve relative links, so the build makes them absolute.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+# Images first: they need the raw file rather than the page that shows it.
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(!\[[^\]]*\]\()(?!https?://)'
+replacement = '\1https://raw.githubusercontent.com/imaad786/mcp-upload/main/'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)'
+replacement = '](https://github.com/imaad786/mcp-upload/blob/main/'
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_upload"]

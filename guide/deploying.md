@@ -2,7 +2,7 @@
 
 What a deployment has to supply that the library cannot, what changes with bearer
 tokens and destination choice, and where to report a vulnerability. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 ## Four things to supply
 
@@ -35,7 +35,7 @@ Four things the library cannot do for you.
 
 A gateway built with `authenticate` checks a bearer token on every upload, and with
 `ticket_in_url=False` the token is the only credential. See
-[Requiring a bearer token](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#requiring-a-bearer-token)
+[Requiring a bearer token](usage.md#requiring-a-bearer-token)
 for the modes. What changes for a deployment:
 
 - **Use the server's own verifier and settings.** Build the authenticator from the
@@ -81,13 +81,13 @@ and the closed registry all still apply, and a client can only send a name.
 
 Running several replicas behind a load balancer needs `RedisStore`, and a rolling
 upgrade from 0.4.0 needs `legacy_layout=True`. Both are covered in
-[The stores](https://github.com/imaad786/mcp-upload/blob/main/guide/ticket.md#the-stores).
+[The stores](ticket.md#the-stores).
 Why the ticket alone is enough to authorize an upload is in
-[The ticket](https://github.com/imaad786/mcp-upload/blob/main/guide/ticket.md#the-ticket).
+[The ticket](ticket.md#the-ticket).
 
 ## Security
 
 Vulnerabilities go through GitHub's private reporting on this repository. See
-[`SECURITY.md`](https://github.com/imaad786/mcp-upload/blob/main/SECURITY.md), which
+[`SECURITY.md`](../SECURITY.md), which
 also has the threat model: who can reach the endpoint, what each of them can do, and
 what a deployment must do.

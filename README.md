@@ -7,11 +7,11 @@ a person in a browser, an agent with `curl`, or a client that lets users attach 
 Your server streams it to the backend you already have, and the tool gets back its name,
 size and SHA-256. The file never goes through the model.
 
-![How a file reaches an MCP tool with mcp-upload](https://raw.githubusercontent.com/imaad786/mcp-upload/main/assets/upload-link.svg)
+![How a file reaches an MCP tool with mcp-upload](assets/upload-link.svg)
 
 Keeping it out matters because a model writes tool arguments token by token. To pass a
 file as an argument it has to type out the whole thing, and a 126 KB image costs about
-120,000 output tokens. [Why it exists](https://github.com/imaad786/mcp-upload/blob/main/guide/why.md) has
+120,000 output tokens. [Why it exists](guide/why.md) has
 the numbers and the alternatives, and
 [the article](https://imaadkhan.me/writing/the-file-shaped-hole-in-mcp.html) has the full
 story.
@@ -70,34 +70,34 @@ only differences are `from fastmcp import FastMCP`,
 `from mcp_upload.adapters.fastmcp import attach`, and `app = mcp.http_app()`.
 
 Files can also go to
-[a function or a folder](https://github.com/imaad786/mcp-upload/blob/main/guide/destinations.md#function-destinations)
+[a function or a folder](guide/destinations.md#function-destinations)
 instead of a URL. `MemoryStore` is for a single process. With more than one, use
-[`SqliteStore` or `RedisStore`](https://github.com/imaad786/mcp-upload/blob/main/guide/ticket.md#the-stores).
+[`SqliteStore` or `RedisStore`](guide/ticket.md#the-stores).
 
 Most settings have a default you can change, such as how long a link lasts or how many
-uploads can run at once. [Settings](https://github.com/imaad786/mcp-upload/blob/main/guide/settings.md)
+uploads can run at once. [Settings](guide/settings.md)
 lists them all.
 
 Anyone who opens the link in a browser gets this page:
 
-![The upload page](https://raw.githubusercontent.com/imaad786/mcp-upload/main/assets/upload-page.gif)
+![The upload page](assets/upload-page.gif)
 
 ## Which way to use
 
 - **Any client:** the link above. A person opens it, or an agent with a shell runs
   `curl -F file=@path <url>`.
 - **Files that users attach in Claude:** the official
-  [files extension](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension).
+  [files extension](guide/usage.md#the-official-files-extension).
   Claude supports it for connectors added from its directory, and not for
   [ones you add yourself](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them).
   One tool can offer both this and the link.
 - **A program or a scheduled job:** it can
-  [send the file itself](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#a-harness-with-no-person),
-  with a [bearer token](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#requiring-a-bearer-token)
+  [send the file itself](guide/usage.md#a-harness-with-no-person),
+  with a [bearer token](guide/usage.md#requiring-a-bearer-token)
   if your server needs one.
 
 The older `files/authorizeUpload` request from SEP-2631
-[still works](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#filesauthorizeupload-sep-2631).
+[still works](guide/usage.md#filesauthorizeupload-sep-2631).
 
 ## What you can rely on
 
@@ -108,7 +108,7 @@ The older `files/authorizeUpload` request from SEP-2631
 - With an `owner` set, another user can't see or claim the file.
 - A tool picks a destination by name. It can never supply a URL, host or path.
 
-[What was attacked, and the results](https://github.com/imaad786/mcp-upload/blob/main/guide/testing.md#what-was-attacked-and-the-results)
+[What was attacked, and the results](guide/testing.md#what-was-attacked-and-the-results)
 has the measurements. A nightly job repeats most of them.
 
 ## Limits
@@ -120,24 +120,24 @@ has the measurements. A nightly job repeats most of them.
   inspected.
 
 The full list is in
-[Limits and non-goals](https://github.com/imaad786/mcp-upload/blob/main/guide/why.md#limits-and-non-goals).
+[Limits and non-goals](guide/why.md#limits-and-non-goals).
 
 ## Guide
 
-- [Why it exists](https://github.com/imaad786/mcp-upload/blob/main/guide/why.md): the problem, and the alternatives compared
-- [Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md): every way to ask for a file, with examples
-- [Settings](https://github.com/imaad786/mcp-upload/blob/main/guide/settings.md): every option and its default
-- [Where the bytes go](https://github.com/imaad786/mcp-upload/blob/main/guide/destinations.md): backends, functions and folders
-- [The ticket and the endpoint](https://github.com/imaad786/mcp-upload/blob/main/guide/ticket.md): stores, refusals and error codes
-- [Deploying it](https://github.com/imaad786/mcp-upload/blob/main/guide/deploying.md): TLS, limits, logs and replicas
-- [Testing it](https://github.com/imaad786/mcp-upload/blob/main/guide/testing.md): the test suite and the stress harness
-- [Security](https://github.com/imaad786/mcp-upload/blob/main/SECURITY.md): the threat model, and how to report a problem
+- [Why it exists](guide/why.md): the problem, and the alternatives compared
+- [Using it](guide/usage.md): every way to ask for a file, with examples
+- [Settings](guide/settings.md): every option and its default
+- [Where the bytes go](guide/destinations.md): backends, functions and folders
+- [The ticket and the endpoint](guide/ticket.md): stores, refusals and error codes
+- [Deploying it](guide/deploying.md): TLS, limits, logs and replicas
+- [Testing it](guide/testing.md): the test suite and the stress harness
+- [Security](SECURITY.md): the threat model, and how to report a problem
 
 ## Stability
 
 The library follows semantic versioning. The files extension is still a draft, so that
 part can change in a minor release.
-[Stability](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#stability) says exactly
+[Stability](guide/usage.md#stability) says exactly
 what is covered.
 
 ## Credits
@@ -149,7 +149,7 @@ with AI assistance (Claude Code) under my direction and review.
 The first wire shapes followed
 [SEP-2631](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2631) by
 Casey Chow (OpenAI). The files extension is the work of the MCP File Uploads Working
-Group. [Others who reached the same pattern](https://github.com/imaad786/mcp-upload/blob/main/guide/why.md#others-who-reached-the-same-pattern)
+Group. [Others who reached the same pattern](guide/why.md#others-who-reached-the-same-pattern)
 are listed in the guide.
 
 ## License

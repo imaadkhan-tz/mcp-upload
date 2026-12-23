@@ -10,7 +10,10 @@ resolution-markers = [
 ]
 
 [manifest]
-build-constraints = [{ name = "hatchling", specifier = "==1.32.0" }]
+build-constraints = [
+    { name = "hatch-fancy-pypi-readme", specifier = "==25.1.0" },
+    { name = "hatchling", specifier = "==1.32.0" },
+]
 
 [[package]]
 name = "aiofile"

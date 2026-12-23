@@ -2,7 +2,7 @@
 
 How an upload flows, who sends the bytes, and every way a server can ask for a file,
 from a plain tool to the official files extension, with or without a person present, and with or without a bearer token on the upload. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 Install first, with `pip install "mcp-upload[mcp]"` for the official SDK or
 `pip install "mcp-upload[fastmcp]"` for FastMCP 4.x. FastMCP 4.x builds on the official
@@ -44,7 +44,7 @@ The library targets protocol revision 2026-07-28.
 This diagram shows that flow, and below it the older one from
 [SEP-2631](#filesauthorizeupload-sep-2631), where the client uploads first:
 
-![Two ways a file reaches an MCP tool with mcp-upload](https://raw.githubusercontent.com/imaad786/mcp-upload/main/assets/flow.svg)
+![Two ways a file reaches an MCP tool with mcp-upload](../assets/flow.svg)
 
 ## Who can complete an upload
 
@@ -776,4 +776,4 @@ other two paths, call `request_upload` from any MCP client and either open the U
 in a browser or run `curl -F file=@path <url>`.
 
 The examples live in the repository's
-[`examples/`](https://github.com/imaad786/mcp-upload/tree/main/examples) folder.
+[`examples/`](../examples) folder.

@@ -1,7 +1,7 @@
 # Settings
 
 Every setting, its default, and what it changes. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 You set these in Python, where you build each object. The library reads no environment
 variables and no config file. Pass a value to replace a default:
@@ -38,10 +38,10 @@ Only the person who writes the server can change them. Whoever uploads a file ca
 | `path` | `/upload` | The path the endpoint is served under |
 | `field_name` | `file` | The form field that holds the file |
 | `server_name` | `mcp-upload` | The name in file URIs, as in `mcp-file://mcp-upload/...` |
-| `raw_uploads` | off | Also take a plain PUT or POST of the file, see [Raw-body uploads](https://github.com/imaad786/mcp-upload/blob/main/guide/destinations.md#raw-body-uploads) |
-| `authenticate` | none | Also require a credential on every upload, see [Requiring a bearer token](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#requiring-a-bearer-token) |
+| `raw_uploads` | off | Also take a plain PUT or POST of the file, see [Raw-body uploads](destinations.md#raw-body-uploads) |
+| `authenticate` | none | Also require a credential on every upload, see [Requiring a bearer token](usage.md#requiring-a-bearer-token) |
 | `ticket_in_url` | on | Off makes the bearer token the only credential. Needs `authenticate` |
-| `on_complete` | none | A function of yours that runs after each upload, see [After an upload](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#after-an-upload) |
+| `on_complete` | none | A function of yours that runs after each upload, see [After an upload](usage.md#after-an-upload) |
 | `telemetry` | on | OpenTelemetry traces and metrics. They do nothing until you set up an SDK |
 | `http` | none | Your own `httpx.AsyncClient`. Without one the gateway makes its own |
 | `queue_size` | 4 | How many chunks can wait between the client and your backend |
@@ -77,7 +77,7 @@ A `Destination` needs a `name` and either a `url` or a `sink`.
 ## The files extension
 
 These are for `FilesExtension`, described in
-[The official files extension](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension).
+[The official files extension](usage.md#the-official-files-extension).
 
 | Setting | Default | What it does |
 |---|---|---|

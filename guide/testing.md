@@ -2,7 +2,7 @@
 
 What was attacked and what happened, how to run the test suite, the end-to-end stress harness behind the measurements in the
 changelog, the nightly job that runs it, and how to compare two versions. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 ## What was attacked, and the results
 
@@ -25,7 +25,7 @@ on one machine:
 
 The protections cost some throughput: one 1 GiB upload streams at 878 MiB/s, against
 999 MiB/s on 0.3.0, medians of three alternating runs. The
-[changelog](https://github.com/imaad786/mcp-upload/blob/main/CHANGELOG.md) records the
+[changelog](../CHANGELOG.md) records the
 release each figure comes from, with the same runs against 0.3.0 for comparison.
 
 A nightly CI job reruns most of these against real sockets and a real Redis, along
@@ -168,7 +168,7 @@ is named in `--require`: a required scenario must be present and supported.
 
 ## The nightly job
 
-[`.github/workflows/stress.yml`](https://github.com/imaad786/mcp-upload/blob/main/.github/workflows/stress.yml)
+[`.github/workflows/stress.yml`](../.github/workflows/stress.yml)
 runs once a day and on demand. It installs from the lockfile, starts a real Redis 8 as
 a service, and runs the scenarios named in its `SCENARIOS` variable, the multipart fuzz
 with 3,000 bodies, the SEP-2631 flows and the files extension flows. `stress/check.py` fails the job on any broken

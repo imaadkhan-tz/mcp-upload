@@ -2,7 +2,7 @@
 
 Why the ticket alone can authorize an upload, the three stores that hold it, what the
 upload endpoint refuses and in what order, and how the body streams. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 ## The ticket
 
@@ -92,7 +92,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
    400, ticket untouched. Framework form helpers that also accept URL-encoded bodies
    are how a text field ends up read as a file. With `raw_uploads=True`, any other
    type except a URL-encoded form or another multipart type is a raw upload instead
-   (see [Raw-body uploads](https://github.com/imaad786/mcp-upload/blob/main/guide/destinations.md#raw-body-uploads)).
+   (see [Raw-body uploads](destinations.md#raw-body-uploads)).
 2. A declared `Content-Length` far over the limit is refused with 413, ticket untouched.
    A raw upload's media type is checked here too.
 3. The ticket is looked up by hash. Unknown is 404, already used or expired is 410.

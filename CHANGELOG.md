@@ -6,8 +6,8 @@ Documentation only. The code is the same as 1.2.0.
 
 - The README is about a third of its old length, with one example and a simpler diagram.
   What it no longer covers is in
-  [guide/](https://github.com/imaad786/mcp-upload/tree/main/guide).
-- New: [Settings](https://github.com/imaad786/mcp-upload/blob/main/guide/settings.md), a page with every option and its default.
+  [guide/](guide).
+- New: [Settings](guide/settings.md), a page with every option and its default.
 
 ## 1.2.0 (2026-12-22)
 
@@ -211,7 +211,7 @@ throughput runs are unchanged: one 1 GiB upload 888 and 888 MiB/s, 200 concurren
 - **Docs:** the README is now a short introduction with a diagram of both upload paths,
   a recording of the upload page and a table of what was tested and how. The reference
   material moved, unchanged in substance, into
-  [guide/](https://github.com/imaad786/mcp-upload/tree/main/guide). PyPI shows the
+  [guide/](guide). PyPI shows the
   README from the package metadata, so it updates only with a release.
 
 ## 1.0.0 (2026-10-03)

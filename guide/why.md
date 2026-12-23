@@ -2,7 +2,7 @@
 
 Why a file cannot reach an MCP tool as an ordinary argument, how this library compares with the other ways
 around that, and what it leaves out. Back to the
-[README](https://github.com/imaad786/mcp-upload/blob/main/README.md).
+[README](../README.md).
 
 ## The problem
 
@@ -80,7 +80,7 @@ backend's. Claude has supported it
 [since December 18, 2026](https://claude.com/changelog/files-now-work-with-connectors),
 for connectors from its directory, and not for
 [custom connectors](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them).
-[Using it](https://github.com/imaad786/mcp-upload/blob/main/guide/usage.md#the-official-files-extension)
+[Using it](usage.md#the-official-files-extension)
 shows how.
 
 **The earlier proposal (SEP-2631).** The client asks for an upload authorization,
