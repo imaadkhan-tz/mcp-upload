@@ -36,6 +36,10 @@ class Status(enum.StrEnum):
     CLAIMED = "claimed"
 
 
+#: The states a record can still be finished from. The rest already have an end.
+UNFINISHED = (Status.ISSUED, Status.REDEEMED)
+
+
 class RedeemError(enum.StrEnum):
     """Why a redemption did not happen. Distinguishing these is the reason the record
     survives redemption: a destroyed record cannot tell a replay from a typo."""
@@ -121,6 +125,10 @@ class Record:
 
     def expired(self, now: datetime) -> bool:
         return now >= self.expires_at
+
+    def unusable(self, now: datetime) -> bool:
+        """True for a ticket that expired before anyone used it."""
+        return self.status is Status.ISSUED and self.expired(now)
 
     def redeemed(self, now: datetime) -> Record:
         return replace(self, status=Status.REDEEMED, redeemed_at=now)

@@ -16,7 +16,7 @@ import asyncio
 import json
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
@@ -24,6 +24,7 @@ from os import PathLike
 from typing import Protocol, TypeVar
 
 from .tickets import (
+    UNFINISHED,
     ClaimError,
     Outcome,
     Record,
@@ -45,6 +46,15 @@ class StoreFull(Exception):
 
 
 class Store(Protocol):
+    """Where records live. ``redeem`` and ``claim`` are each one atomic step with one
+    winner.
+
+    ``finish`` records an upload's end once. The gateway repeats it when a call fails,
+    since the first may have been written before its answer was lost, so a record that
+    already has an end must come back as it stands. Writing over it would turn a
+    claimed file back into a completed one, and a second claim would win. ``None``
+    means the record is gone."""
+
     async def put(self, record: Record) -> None: ...
 
     async def get(self, record_id: str) -> Record | None: ...
@@ -82,6 +92,8 @@ class MemoryStore:
         if len(self._by_id) >= self._max:
             self._sweep(record.issued_at)
             if len(self._by_id) >= self._max:
+                self._drop(r for r in self._by_id.values() if r.unusable(record.issued_at))
+            if len(self._by_id) >= self._max:
                 raise StoreFull(f"memory store holds {self._max} records")
         self._by_id[record.id] = record
         self._id_by_hash[record.ticket_hash] = record.id
@@ -111,8 +123,8 @@ class MemoryStore:
         self, record_id: str, status: Status, outcome: Outcome, now: datetime
     ) -> Record | None:
         record = self._by_id.get(record_id)
-        if record is None:
-            return None
+        if record is None or record.status not in UNFINISHED:
+            return record
         record = record.finished(status, outcome, now)
         self._by_id[record_id] = record
         return record
@@ -134,7 +146,10 @@ class MemoryStore:
         return self._sweep(now)
 
     def _sweep(self, now: datetime) -> int:
-        dead = [r for r in self._by_id.values() if now >= r.retention_until]
+        return self._drop(r for r in self._by_id.values() if now >= r.retention_until)
+
+    def _drop(self, records: Iterable[Record]) -> int:
+        dead = list(records)
         for record in dead:
             del self._by_id[record.id]
             self._id_by_hash.pop(record.ticket_hash, None)
@@ -161,6 +176,9 @@ CREATE TABLE IF NOT EXISTS tickets (
 )
 """,
     "CREATE INDEX IF NOT EXISTS tickets_retention ON tickets (retention_until)",
+    # For _MAKE_ROOM. Without it a full table is scanned under the write lock on every
+    # refused ticket, which took 7 ms at 100,000 records and held up other uploads.
+    "CREATE INDEX IF NOT EXISTS tickets_unused ON tickets (expires_at) WHERE status = 'issued'",
 )
 
 # Columns added after the first release. A database created by an older version gets
@@ -201,6 +219,13 @@ _INSERT_CAPPED = (
     " WHERE (SELECT n FROM ticket_count WHERE id = 0) < ?"
 )
 
+# What a full store deletes, in order: records past retention, then expired tickets
+# nobody used. The second loses only the answer "expired", which becomes "unknown".
+_MAKE_ROOM = (
+    "DELETE FROM tickets WHERE retention_until <= ?",
+    "DELETE FROM tickets WHERE status = 'issued' AND expires_at <= ?",
+)
+
 
 class SqliteStore:
     """A store in a database file, for a single host running one or more workers.
@@ -239,8 +264,9 @@ class SqliteStore:
         threads: int = 2,
     ) -> None:
         """``max_records`` bounds the table the same way the in-memory store is bounded.
-        When it is reached, records past their retention deadline are deleted first,
-        and if that frees nothing the new record is refused with ``StoreFull``. The cap
+        When it is reached, records past their retention deadline are deleted first, then
+        expired tickets nobody used, and if that frees nothing the new record is refused
+        with ``StoreFull``. The cap
         holds across every process sharing the file. Pass ``None`` only if something
         else sweeps the table on a schedule.
 
@@ -349,11 +375,11 @@ class SqliteStore:
                 return
             if conn.execute(_INSERT_CAPPED, (*row, self._max)).rowcount == 1:
                 return
-            conn.execute(
-                "DELETE FROM tickets WHERE retention_until <= ?", (record.issued_at.timestamp(),)
-            )
-            if conn.execute(_INSERT_CAPPED, (*row, self._max)).rowcount != 1:
-                raise StoreFull(f"sqlite store holds {self._max} records")
+            for make_room in _MAKE_ROOM:
+                conn.execute(make_room, (record.issued_at.timestamp(),))
+                if conn.execute(_INSERT_CAPPED, (*row, self._max)).rowcount == 1:
+                    return
+            raise StoreFull(f"sqlite store holds {self._max} records")
 
     def _write_one(self, sql: str, params: tuple[object, ...]) -> sqlite3.Cursor:
         conn = self._conn()
@@ -403,8 +429,15 @@ class SqliteStore:
         self, record_id: str, status: Status, outcome: Outcome, now: datetime
     ) -> Record | None:
         self._write_one(
-            "UPDATE tickets SET status = ?, outcome = ?, finished_at = ? WHERE id = ?",
-            (status.value, json.dumps(dump_outcome(outcome)), now.timestamp(), record_id),
+            "UPDATE tickets SET status = ?, outcome = ?, finished_at = ?"
+            " WHERE id = ? AND status IN (?, ?)",
+            (
+                status.value,
+                json.dumps(dump_outcome(outcome)),
+                now.timestamp(),
+                record_id,
+                *(s.value for s in UNFINISHED),
+            ),
         )
         row = self._conn().execute(_SELECT_BY["id"], (record_id,)).fetchone()
         return None if row is None else _row_to_record(row)

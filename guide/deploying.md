@@ -21,9 +21,10 @@ Four things the library cannot do for you.
   over `stall_min_bytes` in every `stall_timeout` (about 2.2 kB/s with the defaults) keeps
   its slot until `upload_timeout`, so limit how many uploads one user can run.
 - **Records.** `MemoryStore` and `SqliteStore` cap the number of records they hold
-  (`max_records`). When full they delete records older than `retention`, 24 hours by
-  default, and refuse new tickets if that frees nothing. A ticket nobody used counts until
-  then, so limit how many tickets one user can ask for. `RedisStore` has no cap: each key
+  (`max_records`). When full they delete records older than `retention`, then expired
+  tickets nobody used, and refuse new tickets if that frees nothing. One user can still
+  fill a store with tickets that haven't expired, so limit how many a user can ask for.
+  `RedisStore` has no cap: each key
   expires after `retention`, and `maxmemory` on the server is the ceiling.
 - **Destinations.** A destination is an address inside your network, or a function
   in your process, that the server streams client-supplied bytes to. Register only

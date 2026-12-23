@@ -137,6 +137,33 @@ async def test_finish_does_not_resurrect_a_swept_record(store: Store) -> None:
     assert await store.get(record.id) is None
 
 
+async def test_a_repeated_finish_does_not_reopen_a_claimed_file(store: Store) -> None:
+    # The gateway repeats finish when a store call fails, and a Redis client repeats a
+    # script whose reply was lost. The tool may have claimed the file in between.
+    record = make_record()
+    await store.put(record)
+    await store.redeem(record.ticket_hash, NOW)
+    outcome = Outcome(size=7, sha256="ab")
+    await store.finish(record.id, Status.COMPLETED, outcome, NOW)
+    assert isinstance(await store.claim(record.id, NOW), Record)
+
+    again = await store.finish(record.id, Status.COMPLETED, outcome, NOW + timedelta(seconds=1))
+    assert again is not None and again.status is Status.CLAIMED
+    assert again.finished_at == NOW
+    assert await store.claim(record.id, NOW) is ClaimError.ALREADY_CLAIMED
+
+
+async def test_the_first_recorded_end_stands(store: Store) -> None:
+    record = make_record()
+    await store.put(record)
+    await store.redeem(record.ticket_hash, NOW)
+    failed = Outcome(size=3, error="abandoned")
+    await store.finish(record.id, Status.FAILED, failed, NOW)
+    later = await store.finish(record.id, Status.COMPLETED, Outcome(size=9), NOW)
+    assert later is not None and later.status is Status.FAILED and later.outcome == failed
+    assert await store.get(record.id) == later
+
+
 async def test_expired_ticket_is_refused_and_distinguished(store: Store) -> None:
     record = make_record()
     await store.put(record)
@@ -192,6 +219,46 @@ async def test_memory_store_sweeps_before_refusing() -> None:
     await store.put(fresh)
     assert await store.get(old.id) is None
     assert await store.get(fresh.id) is not None
+
+
+def _capped(kind: str, path: Path, max_records: int) -> Store:
+    if kind == "memory":
+        return MemoryStore(max_records=max_records)
+    return SqliteStore(path / "t.db", max_records=max_records)
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+async def test_a_full_store_drops_expired_tickets_nobody_used(kind: str, tmp_path: Path) -> None:
+    # Unused tickets expire after minutes but are kept for a day, so without this one
+    # user's abandoned tickets would block everyone else's until the next day.
+    store = _capped(kind, tmp_path, 3)
+    unused, used = make_record("unused"), make_record("used")
+    live = make_record("live", ttl_minutes=120)
+    for record in (unused, used, live):
+        await store.put(record)
+    await store.redeem(used.ticket_hash, NOW)
+    await store.finish(used.id, Status.COMPLETED, Outcome(size=1), NOW)
+
+    later = NOW + timedelta(hours=1)
+    fresh = make_record("fresh", issued_at=later, expires_at=later + timedelta(minutes=15))
+    await store.put(fresh)
+    assert await store.get(unused.id) is None
+    assert await store.get_by_hash(unused.ticket_hash) is None
+    for kept in (used, live, fresh):  # an outcome, and tickets that still work
+        assert await store.get(kept.id) is not None
+    with pytest.raises(StoreFull):
+        await store.put(make_record("one-more", issued_at=later))
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+async def test_an_expired_ticket_is_kept_while_there_is_room(kind: str, tmp_path: Path) -> None:
+    store = _capped(kind, tmp_path, 3)
+    unused = make_record("unused")
+    await store.put(unused)
+    later = NOW + timedelta(hours=1)
+    await store.put(make_record("fresh", issued_at=later))
+    assert await store.redeem(unused.ticket_hash, later) is RedeemError.EXPIRED
+    assert await store.sweep(later) == 0
 
 
 # ----- SQLite: connections and the record cap -----------------------------------------
@@ -526,3 +593,64 @@ async def test_gateway_leaves_expiry_to_a_store_on_the_server_clock() -> None:
         )
     assert reply.json()["status"] == "completed", reply.text
     assert received == [b"hi"]
+
+
+# ----- Redis: a reply lost after the script ran -----------------------------------------
+
+
+class _LosesReplies:
+    """Reads a reply off the wire, throws it away and drops the connection, as a network
+    fault or a failover between the script and its reply does."""
+
+    def __init__(self, client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.left = 0
+        kind = type(client.connection_pool.make_connection())
+        original = kind.read_response
+        loses = self
+
+        async def read_response(conn: Any, *args: Any, **kwargs: Any) -> Any:
+            from redis.exceptions import ConnectionError as RedisConnectionError
+
+            reply = await original(conn, *args, **kwargs)
+            if loses.left:
+                loses.left -= 1
+                await conn.disconnect()
+                raise RedisConnectionError("reply lost")
+            return reply
+
+        monkeypatch.setattr(kind, "read_response", read_response)
+
+
+async def test_redis_a_lost_reply_does_not_cost_the_ticket_or_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.asyncio.retry import Retry
+    from redis.backoff import NoBackoff
+
+    client, _, store = _redis_store()
+    # redis-py retries by default. fakeredis turns that off, so ask for it.
+    client.connection_pool.connection_kwargs["retry"] = Retry(NoBackoff(), 3)
+    warm, record = make_record("warm"), make_record("lost")
+    outcome = Outcome(size=1, sha256="ab")
+    for r in (warm, record):
+        await store.put(r)
+    # Load the scripts first, so the reply that gets lost is the call's own.
+    await store.redeem(warm.ticket_hash, NOW)
+    await store.finish(warm.id, Status.COMPLETED, outcome, NOW)
+    await store.claim(warm.id, NOW)
+    loses = _LosesReplies(client, monkeypatch)
+
+    loses.left = 1
+    redeemed = await store.redeem(record.ticket_hash, NOW)
+    assert isinstance(redeemed, Record) and redeemed.status is Status.REDEEMED
+    loses.left = 1
+    done = await store.finish(record.id, Status.COMPLETED, outcome, NOW)
+    assert done is not None and done.outcome == outcome
+    loses.left = 1
+    claimed = await store.claim(record.id, NOW)
+    assert isinstance(claimed, Record) and claimed.status is Status.CLAIMED
+    assert loses.left == 0
+
+    # Still once only: a second call is a different one, whatever happened to the first.
+    assert await store.redeem(record.ticket_hash, NOW) is RedeemError.ALREADY_USED
+    assert await store.claim(record.id, NOW) is ClaimError.ALREADY_CLAIMED

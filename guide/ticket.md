@@ -42,7 +42,9 @@ writers and exactly one sees a row change. `RedisStore` is for a server behind a
 balancer, where the upload almost never arrives at the replica that issued the ticket:
 redemption is a Lua script, because no single Redis command does compare-and-swap on a
 hash field. All three were checked with fifty concurrent redemptions of one ticket and
-one winner. The `Store` protocol is seven methods. Bring your own for anything else.
+one winner. The `Store` protocol is seven methods. Bring your own for anything else. Its
+`finish` may be called again for the same upload, and has to leave a record that already
+has an end as it is, or a claimed file could be claimed twice.
 
 `SqliteStore` keeps one connection per thread on a small pool of its own (`threads=`,
 2 by default) and serializes writes within a process, so concurrent calls queue
@@ -57,14 +59,27 @@ pip install "mcp-upload[mcp,redis]"
 
 ```python
 from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
+from redis.exceptions import ConnectionError, TimeoutError
+
 from mcp_upload.redis_store import RedisStore
 
-pool = BlockingConnectionPool.from_url("redis://localhost:6379/0", max_connections=64)
+pool = BlockingConnectionPool.from_url(
+    "redis://localhost:6379/0",
+    max_connections=64,
+    retry=Retry(ExponentialBackoff(cap=1, base=0.05), 5),
+    retry_on_error=[ConnectionError, TimeoutError],
+)
 store = RedisStore(Redis(connection_pool=pool))
 ```
 
 Use a blocking pool. With redis-py's default pool, a burst past its connection limit
 raises instead of waiting: in a test of 400 simultaneous uploads, 300 failed with 500.
+Set the retry as shown, because a pool you build yourself has none. If the connection
+drops after Redis ran a script and before the answer arrives, the client sends the script
+again. Since 1.3.0 a repeated call gets the first one's answer. Before that, its only
+caller was told that the ticket was used or the file was taken.
 
 Two things it does deliberately. The Redis key TTL is the retention window and never
 the redemption deadline, because expiring the key at the redemption deadline is what
