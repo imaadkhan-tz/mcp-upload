@@ -482,8 +482,10 @@ gateway = UploadGateway(..., on_complete=ingest)
 
 `not_recorded` means the store didn't confirm the outcome in time. The write may still have
 gone through, so don't delete the file yet. Ask `gateway.status(record.id)` once
-`upload_timeout` plus 30 seconds has passed since the upload began. If it says
-`completed`, a tool can claim the file, so keep it. Anything else means no tool can.
+`upload_timeout`, the destination's `timeout` and 30 seconds have passed since the upload
+began. If it says `completed`, a tool can claim the file, and if it says `claimed`, one has,
+so keep it. `failed` means no tool can get it. `unknown` means the record is gone, which
+happens once `retention` has passed, and doesn't tell you whether a tool took the file.
 
 **It can be missed.** The hook runs once, in the same process, with no retry. If the
 process dies between the response and the hook, or the hook raises, the file is at your

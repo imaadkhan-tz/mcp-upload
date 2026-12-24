@@ -20,7 +20,7 @@ on one machine:
 | Bytes that differ from a declared size or digest are never committed | 100 wrong digests and 50 wrong sizes | All refused, none committed |
 | Another user cannot see or claim your file | 50 lookups by another user, and their claims | 0 leaks, no claim won |
 | A ticket is redeemed once and a file is claimed once | 100 simultaneous posts of one ticket to two gateway processes sharing one Redis, and concurrent claims | One winner each |
-| A crashed upload still gets an answer | A gateway killed mid-upload, with `upload_timeout` set to 2 s | `abandoned` 33 s after the upload began. It takes `upload_timeout` plus 30 s, so about an hour with the default |
+| A crashed upload still gets an answer | A gateway killed mid-upload, with `upload_timeout` set to 2 s and the destination's `timeout` to 5 s | `abandoned` 37 s after the upload began. It takes both plus 30 s, so about an hour with the defaults |
 | A finished upload is recorded even if the store is down | Redis gone for 5 s as 50 uploads end | 50 recorded, 50 `on_complete` calls |
 | A lost Redis reply refuses nobody | 200 uploads and claims with one script reply in ten lost | 200 completed, 200 claimed once |
 | A sink that hangs gives its slot back | 4 stuck sinks filling a cap of 4, `timeout` 2 s | The next upload got in after 1.5 s |

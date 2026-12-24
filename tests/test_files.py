@@ -820,8 +820,9 @@ class Failing(MemoryStore):
 
 @pytest.mark.parametrize("how", ["the store fails", "the request is cancelled"])
 async def test_a_call_that_breaks_off_holds_none_of_its_tickets(
-    upstream: Upstream, how: str
+    upstream: Upstream, how: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("mcp_upload.gateway._RECORD_FOR", 0.2)  # "hang" never answers
     reached = asyncio.Event()
 
     async def fail() -> None:

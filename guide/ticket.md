@@ -29,7 +29,8 @@ place the outcome could live. A record here moves `issued` to `redeemed` to
 `completed` or `failed`, optionally `completed` to `claimed`, and stays until its
 retention deadline (24 hours by default)
 so "did that upload finish?" has an answer. Redemption stops being allowed at
-`expires_at` (15 minutes by default). The two clocks are independent.
+`expires_at` (15 minutes by default). The deadlines are separate, and the second is never
+so early that an upload begun at the last moment would normally outlast it.
 
 ## The stores
 
@@ -145,7 +146,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `invalid_media_type` | 400 | Declared type is not a valid `type/subtype`, or its parameters are malformed. Ticket untouched on a raw upload. |
 | `unsupported_media_type` | 415 | Declared type not in the accept list. Ticket untouched on a raw upload. |
 | `client_disconnected` | 400 | Recorded on the record. No response reaches the client. |
-| `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels a running upload, as [a clean shutdown](deploying.md#what-to-supply) can. If the process was killed, reported once `upload_timeout` plus 30 s has passed. |
+| `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels a running upload, as [a clean shutdown](deploying.md#what-to-supply) can. If the process was killed, reported once `upload_timeout`, the destination's `timeout` and 30 s have passed. A server never says this of an upload it is still running itself. Another replica can, if the backend takes longer than that to answer: one that answers in several slow steps, or whose `timeout` has no limit. |
 | `not_recorded` | 500 | Your backend took the file, but the store did not confirm the outcome within 15 seconds. [What to do with the file](usage.md#after-an-upload). |
 | `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed. The log says why |
 | `upstream_closed_early` | 502 | The backend answered, or a sink returned, before the end of the upload |

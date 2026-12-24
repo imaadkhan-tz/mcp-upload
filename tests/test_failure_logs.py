@@ -146,6 +146,15 @@ async def test_a_timeout_is_logged_with_its_length(caplog: pytest.LogCaptureFixt
     assert lines[0] == "no answer from the backend for reports on ID: ReadTimeout after 0.2 s"
 
 
+async def test_a_timeout_given_as_an_httpx_timeout_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with backend(None) as port:
+        reply, lines = await upload(caplog, port=port, timeout=httpx.Timeout(5, read=0.2))
+    assert reply["error"] == "upstream_unreachable"
+    assert lines[0] == "no answer from the backend for reports on ID: ReadTimeout after 0.2 s"
+
+
 @pytest.mark.parametrize("who", ["our header", "the backend"])
 async def test_a_protocol_error_is_logged_without_what_it_quotes(
     caplog: pytest.LogCaptureFixture, who: str

@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.5.2 (2026-12-23)
+
+Fixes from a review of everything since 1.2.1.
+
+- **Fixed: with `raw_uploads=True`, a HEAD request used up the link.** Link checkers in mail
+  and chat apps can send one. It was taken as an empty file, so the tool saw a completed
+  upload of 0 bytes and the person's own upload was refused. HEAD is now answered like GET
+  and changes nothing.
+- **Fixed: an upload that ended after `retention` was reported as `not_recorded`** although
+  the backend had the file. This was new in 1.3.0 and needed a `retention` shorter than
+  the slowest upload; the default of 24 hours is far from it. A record now stays for at least
+  as long as `upload_timeout` and the destination's `timeout` give an upload.
+- **Fixed: a slow upload could be reported as `abandoned` and then complete.** The server
+  running an upload no longer says that of it. Other replicas now give the destination its
+  `timeout` to finish in first. They can still be wrong about a backend that answers in
+  several slow steps, or whose `timeout` has no limit.
+- **Fixed: a request cancelled while the store was answering left its ticket behind.** An
+  upload stayed `redeemed`, and a new link stayed open and counted against
+  `max_open_per_owner` until it expired. The notes for 1.3.0 and 1.5.0 said both were closed,
+  and now they are, also at shutdown and when the store takes longer than 15 seconds.
+- **Fixed: Redis could refuse a user who was within `max_open_per_owner`** while they used
+  links very fast: 10 of 33,000 requests with 40 at a time, and none now.
+- **Fixed: an `httpx.Timeout` as a destination's `timeout`** turned a backend's timeout into
+  `internal` (500) in 1.5.1. It is `upstream_unreachable` (502) again.
+- **Fixed: `Retry-After` was missing when a browser got the refusal as a page.**
+- **Corrected in the guide: [what to do after `not_recorded`](guide/usage.md#after-an-upload).**
+  Keep the file if the status later says `claimed`, not only `completed`. A tool has it. And
+  `unknown` only means that the record is gone.
+
+Check these when upgrading:
+
+- With a `retention` shorter than 77 minutes, records now stay longer than you set: until
+  `ttl`, `upload_timeout`, the destination's `timeout` and 30 seconds have passed. That is 77
+  minutes with the defaults. A store with `max_records` fills sooner for it.
+- If the server is killed mid-upload, `abandoned` is reported later than before, by the
+  destination's `timeout` (60 seconds by default).
+
 ## 1.5.1 (2026-12-23)
 
 - **The log now says why a backend failed.** It used to give only a code such as

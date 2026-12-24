@@ -30,7 +30,7 @@ Only the person who writes the server can change them. Whoever uploads a file ca
 | `registry` | required | The destinations uploads may go to |
 | `store` | required | Where tickets are kept, see [Stores](#stores) |
 | `ttl` | 15 minutes | How long an upload link works |
-| `retention` | 24 hours | How long the result can be looked up. At least as long as `ttl` |
+| `retention` | 24 hours | How long after issue the result can be looked up. At least as long as `ttl`. Every record is kept at least until `ttl`, `upload_timeout`, the destination's `timeout` and 30 seconds have passed, 77 minutes by default. With `upload_timeout=None`, or a destination whose `timeout` has no limit, set this longer than `ttl` plus your slowest upload |
 | `max_in_flight` | 100 | How many uploads can run at once in one process. `None` removes the cap |
 | `max_in_flight_per_owner` | none | How many of those can belong to one `owner`, see [Limits for each user](usage.md#limits-for-each-user) |
 | `upload_timeout` | 1 hour | The longest one upload can take. `None` removes the limit |
