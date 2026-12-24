@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 (2026-12-23)
 
 Changes to the [files extension](guide/usage.md#the-official-files-extension) after a check
 of 1.5.2 against its draft of 18 December 2026.
