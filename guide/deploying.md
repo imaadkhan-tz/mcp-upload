@@ -22,11 +22,11 @@ What the library cannot do for you.
   its slot until `upload_timeout`. On a server with more than one user, set
   `max_in_flight_per_owner`, see [Limits for each user](usage.md#limits-for-each-user).
 - **Records.** `MemoryStore` and `SqliteStore` cap the number of records they hold
-  (`max_records`). When full they delete records older than `retention`, then unused tickets
-  that expired or were withdrawn, and refuse new tickets if that frees nothing. A record of
-  an upload stays until `retention` has passed. `max_open_per_owner` keeps one user from
-  filling the store with unused tickets. One can still fill it with finished uploads, so
-  limit how many a user can make in that time.
+  (`max_records`). When full they delete records past [`retention`](settings.md), then
+  unused tickets that expired or were withdrawn, and refuse new tickets if that frees
+  nothing. A record of an upload stays until `retention` has passed. `max_open_per_owner`
+  keeps one user from filling the store with unused tickets. One can still fill it with
+  finished uploads, so limit how many a user can make in that time.
   `RedisStore` has no cap: each key expires after `retention`, and `maxmemory` on the
   server is the ceiling.
 - **Destinations.** A destination is an address inside your network, or a function

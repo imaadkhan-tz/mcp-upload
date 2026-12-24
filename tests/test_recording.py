@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -310,3 +311,241 @@ async def test_a_cancel_while_the_outcome_is_being_recorded_does_not_lose_it() -
     resume.set()
     await closing
     assert (await gateway.status(issued.record.id))["status"] == "completed"
+
+
+async def test_a_store_that_fails_is_not_called_without_a_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway_module, "_RECORD_FOR", 0.5)
+    store = FailingStore(10**6)
+    gateway, _ = build(store, Kept())
+    await send(gateway, (await gateway.issue("sink")).upload_url)
+    assert 2 <= store.finishes <= 4  # at once, then after 0.1 s and another 0.2 s
+
+
+# ----- a request cancelled while the store issues or spends its ticket --------------------
+
+
+class Late(MemoryStore):
+    """A store whose ``call`` does its work and answers only when ``resume`` is set, or does
+    neither until then with ``before``. Like Redis when slow, and like a locked SQLite file."""
+
+    def __init__(self, call: str, *, before: bool = False, **options: Any) -> None:
+        super().__init__(**options)
+        self.reached, self.resume = asyncio.Event(), asyncio.Event()
+        real: Callable[..., Awaitable[Any]] = getattr(self, call)
+
+        async def late(*args: Any) -> Any:
+            setattr(self, call, real)  # only the first call
+            if before:
+                self.reached.set()
+                await self.resume.wait()
+                return await real(*args)
+            result = await real(*args)
+            self.reached.set()
+            await self.resume.wait()
+            return result
+
+        setattr(self, call, late)
+
+
+async def cancel_and_close(call: asyncio.Task[Any], store: Late, gateway: UploadGateway) -> None:
+    await store.reached.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    store.resume.set()
+    await gateway.aclose()
+
+
+@pytest.mark.parametrize("before", [False, True])
+async def test_an_upload_cancelled_while_its_ticket_is_spent_is_recorded(before: bool) -> None:
+    store, sink = Late("redeem", before=before), Kept()
+    gateway, _ = build(store, sink)
+    issued = await gateway.issue("sink")
+    body, content_type = multipart([("file", "a.txt", b"hello", "text/plain")])
+    upload = asyncio.create_task(gateway.handle(request_for(issued.upload_url, body, content_type)))
+    await cancel_and_close(upload, store, gateway)
+    status = await gateway.status(issued.record.id)
+    assert (status["status"], status["error"]) == ("failed", "abandoned")
+    assert sink.files == []
+
+
+async def test_a_cancelled_request_does_not_close_the_upload_that_beat_it() -> None:
+    reading, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(upload: IncomingFile) -> None:
+        async for _ in upload:
+            pass
+        reading.set()
+        await go_on.wait()
+
+    store = Late("redeem", before=True)
+    gateway, _ = build(store, slow)
+    issued = await gateway.issue("sink")
+    body, content_type = multipart([("file", "a.txt", b"hello", "text/plain")])
+    loser = asyncio.create_task(gateway.handle(request_for(issued.upload_url, body, content_type)))
+    await store.reached.wait()
+    winner = asyncio.create_task(send(gateway, issued.upload_url))
+    await reading.wait()
+
+    loser.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await loser
+    store.resume.set()
+    await asyncio.wait(gateway._recording)
+    assert (await gateway.status(issued.record.id))["status"] == "redeemed"
+    go_on.set()
+    assert (await winner).json()["status"] == "completed"
+    assert (await gateway.status(issued.record.id))["status"] == "completed"
+
+
+@pytest.mark.parametrize("before", [False, True])
+async def test_a_ticket_whose_request_was_cancelled_is_not_left_open(before: bool) -> None:
+    # Nobody was given its link, and open it counts against its owner until it expires.
+    store = Late("put", before=before, max_open_per_owner=1)
+    gateway, _ = build(store, Kept())
+    asking = asyncio.create_task(gateway.issue("sink", owner="alice"))
+    await cancel_and_close(asking, store, gateway)
+    (left,) = store._by_id.values()
+    assert (left.status, left.redeemed_at) == (Status.FAILED, None)
+    await gateway.issue("sink", owner="alice")
+
+
+@pytest.mark.parametrize("before", [False, True])
+async def test_closing_waits_for_a_cancel_that_is_still_on_its_way(before: bool) -> None:
+    # At shutdown a server cancels its requests and goes on without waiting for them.
+    store = Late("put", before=before)
+    gateway, _ = build(store, Kept())
+    asking = asyncio.create_task(gateway.issue("sink"))
+    await store.reached.wait()
+    asyncio.get_running_loop().call_later(0.05, store.resume.set)
+    asking.cancel()
+    await gateway.aclose()
+    (left,) = store._by_id.values()
+    assert left.status is Status.FAILED
+    assert asking.cancelled()
+
+
+@pytest.mark.parametrize("before", [False, True])
+async def test_a_store_that_answers_very_late_leaves_no_ticket_open(
+    before: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A SQLite write waits for its lock in a thread, which no timeout here can stop.
+    monkeypatch.setattr(gateway_module, "_RECORD_FOR", 0.05)
+    store = Late("put", before=before)
+    gateway, _ = build(store, Kept())
+    asking = asyncio.create_task(gateway.issue("sink"))
+    await store.reached.wait()
+    asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    await gateway.aclose()  # gives up on it
+    assert [r.levelno for r in caplog.records] == [logging.ERROR]
+
+    store.resume.set()
+    await gateway.aclose()
+    (left,) = store._by_id.values()
+    assert left.status is Status.FAILED
+
+
+# ----- how long an upload can take --------------------------------------------------------
+
+
+async def test_a_server_never_calls_an_upload_it_is_running_abandoned() -> None:
+    now = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
+    reading, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(upload: IncomingFile) -> None:
+        async for _ in upload:
+            pass
+        reading.set()
+        await go_on.wait()
+
+    gateway, _ = build(MemoryStore(), slow, clock=lambda: now)
+    issued = await gateway.issue("sink")
+    uploading = asyncio.create_task(send(gateway, issued.upload_url))
+    await reading.wait()
+    now += timedelta(hours=10)
+    assert (await gateway.status(issued.record.id))["status"] == "redeemed"
+    go_on.set()
+    assert (await uploading).json()["status"] == "completed"
+
+
+async def test_an_upload_whose_end_was_never_stored_is_called_abandoned_in_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway_module, "_RECORD_FOR", 0.05)
+    now = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
+    gateway, _ = build(FailingStore(10**6), Kept(), clock=lambda: now)
+    issued = await gateway.issue("sink")
+    assert (await send(gateway, issued.upload_url)).json()["error"] == "not_recorded"
+    assert (await gateway.status(issued.record.id))["status"] == "redeemed"
+    now += timedelta(hours=10)
+    assert (await gateway.status(issued.record.id))["error"] == "abandoned"
+
+
+async def test_a_record_outlives_an_upload_that_ends_after_its_retention() -> None:
+    store = MemoryStore()
+
+    async def slow(upload: IncomingFile) -> None:
+        async for _ in upload:
+            pass
+        # Begun as its ticket was about to expire, this ends just before upload_timeout.
+        await store.sweep(issued.record.expires_at + timedelta(minutes=59))
+
+    quarter = timedelta(minutes=15)
+    gateway, finals = build(store, slow, ttl=quarter, retention=quarter)
+    issued = await gateway.issue("sink")
+    response = await send(gateway, issued.upload_url)
+    assert (response.status_code, response.json()["status"]) == (200, "completed")
+    assert [record.status for record in finals] == [Status.COMPLETED]
+
+
+@pytest.mark.parametrize(
+    ("options", "kept"),
+    [
+        ({}, timedelta(hours=24)),
+        # The link's 15 minutes, upload_timeout, the destination's 60 seconds, and 30 more.
+        ({"retention": timedelta(minutes=20)}, timedelta(minutes=76, seconds=30)),
+        ({"retention": timedelta(minutes=20), "upload_timeout": None}, timedelta(minutes=20)),
+        ({"upload_timeout": timedelta.max}, timedelta(hours=24)),  # past any date there is
+    ],
+)
+async def test_retention_is_stretched_only_to_cover_an_upload(
+    options: dict[str, Any], kept: timedelta
+) -> None:
+    gateway, _ = build(MemoryStore(), Kept(), **options)
+    record = (await gateway.issue("sink")).record
+    assert record.retention_until - record.issued_at == kept
+
+
+@pytest.mark.parametrize(
+    ("timeout", "finishing"),
+    [
+        (60.0, 60),
+        (httpx.Timeout(5, read=90), 90),
+        # No limit to go by, so the grace is all there is.
+        (None, 0),
+        (float("inf"), 0),
+        (httpx.USE_CLIENT_DEFAULT, 0),
+    ],
+)
+async def test_an_upload_elsewhere_is_called_abandoned_once_its_backend_had_time_to_answer(
+    timeout: Any, finishing: int
+) -> None:
+    now = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
+    gateway = UploadGateway(
+        base_url=BASE_URL,
+        registry=Registry(Destination(name="b", url="http://backend.test/{id}", timeout=timeout)),
+        store=MemoryStore(),
+        upload_timeout=timedelta(seconds=2),
+        clock=lambda: now,
+    )
+    record = (await gateway.issue("b")).record.redeemed(now)
+    begun, last = now, timedelta(seconds=2 + finishing + 30)
+    now = begun + last
+    assert gateway.status_of(record)["status"] == "redeemed"
+    now = begun + last + timedelta(seconds=1)
+    assert gateway.status_of(record)["error"] == "abandoned"
+    await gateway.aclose()

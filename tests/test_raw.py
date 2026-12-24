@@ -57,6 +57,32 @@ def b64(data: bytes) -> str:
     return b64url(hashlib.sha256(data).hexdigest())
 
 
+# ----- looking at a link ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw_uploads", [False, True])
+async def test_looking_at_a_link_with_head_does_not_use_it(
+    upstream: Upstream, registry: Registry, raw_uploads: bool
+) -> None:
+    # Link checkers in mail and chat apps send HEAD, before the person opens the link.
+    gateway = raw_gateway(upstream, registry, raw_uploads=raw_uploads)
+    issued = await gateway.issue("files")
+    async with client_for(gateway) as client:
+        looked = await client.head(issued.upload_url)
+        shown = await client.get(issued.upload_url)
+        assert looked.status_code == shown.status_code == 200
+        assert looked.headers["content-type"] == shown.headers["content-type"]
+        assert (await gateway.status(issued.record.id))["status"] == "issued"
+        assert upstream.requests == []
+
+        body, content_type = multipart([("file", "a.txt", b"x", "text/plain")])
+        sent = await client.post(
+            issued.upload_url, content=body, headers={"Content-Type": content_type}
+        )
+    assert sent.json()["status"] == "completed"
+    await gateway.aclose()
+
+
 # ----- the happy path and the filename sources ------------------------------------------
 
 

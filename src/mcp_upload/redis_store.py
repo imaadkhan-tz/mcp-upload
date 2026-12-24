@@ -326,7 +326,8 @@ class RedisStore:
         expires, now = repr(record.expires_at.timestamp()), repr(record.issued_at.timestamp())
         args: list[str | int] = [record_key, expires, now, limit, ttl, self._server_clock]
         # Other calls for this owner change the set in between, so one look is not enough.
-        for _ in range(3):
+        # Only an owner who is using tickets fast gets past the second.
+        for _ in range(10):
             if await self._open(keys=[key], args=args):
                 return True
             entered: list[Any] = await self._redis.zrange(key, 0, -1)

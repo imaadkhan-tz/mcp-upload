@@ -979,9 +979,9 @@ async def claim_race(src: str) -> dict[str, Any]:
 @scenario
 async def abandoned_after_crash(src: str) -> dict[str, Any]:
     """A slow upload is mid-stream when the gateway is SIGKILLed. A new gateway on the
-    same SQLite file (upload_timeout 2 s) reads the record right away and again once
-    redeemed_at + upload_timeout + 30 s has passed. The first gateway runs with a 60 s
-    upload_timeout so its own watchdog cannot end the upload before the kill."""
+    same SQLite file (upload_timeout 2 s, destination timeout 5 s) reads the record right
+    away and again until redeemed_at plus both and 30 s has passed. The first gateway runs
+    with a 60 s upload_timeout so its own watchdog cannot end the upload before the kill."""
     db = os.path.join(tempfile.mkdtemp(), "tickets.db")
     first = start(src, store="sqlite", db=db, upload_timeout=60)
 
@@ -1002,9 +1002,10 @@ async def abandoned_after_crash(src: str) -> dict[str, Any]:
     first.gateway.kill()
     first.gateway.wait(5)
     client = await task
-    second = start(src, store="sqlite", db=db, upload_timeout=2)
+    second = start(src, store="sqlite", db=db, upload_timeout=2, dest_timeout=5)
     right_after = await status_of(second, ticket["id"])
-    # redeemed_at is a moment after t0. Sleep to just past the abandon point, then poll.
+    # redeemed_at is a moment after t0. Up to 1.5.1 the destination's 5 s did not count, so
+    # poll from before that.
     await asyncio.sleep(max(0.0, t0 + 2 + 30 + 1 - time.monotonic()))
     after_wait = await status_of(second, ticket["id"])
     for _ in range(8):

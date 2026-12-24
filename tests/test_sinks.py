@@ -362,6 +362,34 @@ async def test_a_sink_stuck_after_the_upload_is_cut_off() -> None:
     assert response.json()["error"] == "sink_failed"
 
 
+async def test_a_sink_stuck_after_a_slow_upload_is_cut_off() -> None:
+    # Its time does not run while it waits for the client, so it has to start again once the
+    # body has ended.
+    async def stuck(upload: IncomingFile) -> None:
+        async for _ in upload:
+            pass
+        await asyncio.Event().wait()
+
+    async def slow_body() -> AsyncIterator[bytes]:
+        yield b'--b\r\nContent-Disposition: form-data; name="file"; filename="a"\r\n\r\n'
+        yield b"x" * 2000
+        await asyncio.sleep(0.1)  # the sink is waiting for the next chunk by now
+        yield b"\r\n--b--\r\n"
+
+    gateway = make_gateway(stuck, timeout=0.2)
+    issued = await gateway.issue("sink")
+    async with client_for(gateway) as client:
+        response = await asyncio.wait_for(
+            client.post(
+                issued.upload_url,
+                content=slow_body(),
+                headers={"Content-Type": "multipart/form-data; boundary=b"},
+            ),
+            5,
+        )
+    assert (response.status_code, response.json()["error"]) == (502, "sink_failed")
+
+
 @pytest.mark.parametrize("chunks", [0, 1])
 async def test_a_sink_stuck_in_the_middle_of_the_upload_is_cut_off(chunks: int) -> None:
     # The body is far larger than what the gateway holds, so it cannot finish arriving

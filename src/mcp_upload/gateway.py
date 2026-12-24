@@ -37,13 +37,14 @@ import contextlib
 import hashlib
 import hmac
 import logging
+import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -95,6 +96,8 @@ from .types import (
     FileValue,
     UploadStatus,
 )
+
+_T = TypeVar("_T")
 
 # The library logs through this name. Records are identified by their public id only.
 # The ticket secret and the upload URL never appear in a log line.
@@ -252,7 +255,9 @@ class UploadGateway:
 
         ``ttl`` is how long a ticket may be redeemed. Fifteen minutes is generous for a
         program and about right for a person following a link. ``retention`` is how
-        long the record stays afterwards so the outcome can be read.
+        long after issue the record stays, so the outcome can be read. A record stays
+        for at least ``ttl``, ``upload_timeout``, the destination's ``timeout`` and 30
+        seconds together, so that it is there when an upload begun at the last moment ends.
 
         ``queue_size`` is how many parsed chunks may sit between the parser and the
         backend request. Small on purpose: that bound is the backpressure.
@@ -354,6 +359,10 @@ class UploadGateway:
         # request cannot lose one. Held here because the event loop keeps only weak
         # references, and so that aclose can wait for them.
         self._recording: set[asyncio.Task[bool]] = set()
+        # Store calls that issue or spend a ticket. aclose waits for these as well.
+        self._ticketing: set[asyncio.Future[Any]] = set()
+        # Ids of the uploads running here, until their end is stored or given up on.
+        self._streaming: set[str] = set()
         self._telemetry = Telemetry(telemetry)
         self._raw_uploads = raw_uploads
         self._authenticate = authenticate
@@ -384,7 +393,7 @@ class UploadGateway:
 
     @property
     def retention(self) -> timedelta:
-        """How long a record is kept after its ticket was issued."""
+        """How long a record is kept after its ticket was issued, at least."""
         return self._retention
 
     async def issue(
@@ -445,6 +454,11 @@ class UploadGateway:
         if not self._ticket_in_url and owner is None:
             raise ValueError("this gateway checks uploads against an owner, so issue needs one")
         now = self._clock()
+        expires_at = now + (self._ttl if ttl is None else ttl)
+        # An upload can begin just before the ticket expires, and its record has to be there
+        # when it ends.
+        kept_until = now + self._retention
+        ended_by = self._ended_by(dest.name, expires_at)
         secret = new_secret()
         record = Record(
             id=new_id(),
@@ -452,12 +466,12 @@ class UploadGateway:
             destination=dest.name,
             caller=caller,
             issued_at=now,
-            expires_at=now + (self._ttl if ttl is None else ttl),
-            retention_until=now + self._retention,
+            expires_at=expires_at,
+            retention_until=kept_until if ended_by is None else max(kept_until, ended_by),
             constraints=constraints,
             owner=owner,
         )
-        await self._store.put(record)
+        await self._closing_if_cancelled(record.id, self._store.put(record))
         self._telemetry.issued(dest.name)
         logger.info("issued %s for destination %s", record.id, dest.name)
         if not self._ticket_in_url:
@@ -599,10 +613,25 @@ class UploadGateway:
         return status
 
     def _abandoned(self, record: Record, now: datetime) -> bool:
-        if self._upload_timeout is None or record.redeemed_at is None:
+        if record.redeemed_at is None or record.id in self._streaming:
             return False
-        limit = timedelta(seconds=self._upload_timeout) + _ABANDON_GRACE
-        return now > record.redeemed_at + limit
+        ended_by = self._ended_by(record.destination, record.redeemed_at)
+        return ended_by is not None and now > ended_by
+
+    def _ended_by(self, destination: str, begun: datetime) -> datetime | None:
+        """When an upload begun at ``begun`` should have an end on record, or its process
+        died. ``None`` if there is no such time. The destination gets one ``timeout`` to
+        finish in. A backend that answers in several slow steps can take longer, and so can
+        one whose ``timeout`` sets no limit."""
+        if self._upload_timeout is None:
+            return None
+        seconds = self._upload_timeout  # for the body, and then the destination may finish
+        if destination in self._registry:
+            seconds += max(_waits(self._registry.get(destination).timeout).values(), default=0)
+        try:
+            return begun + timedelta(seconds=seconds) + _ABANDON_GRACE
+        except OverflowError:  # timedelta.max as "no limit": a date that never comes
+            return None
 
     async def claim(self, record_id: str, *, owner: str | None | AnyOwner = ANY_OWNER) -> FileValue:
         """Take a completed upload for use, once. The first claim wins and every later
@@ -639,8 +668,8 @@ class UploadGateway:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_RECORD_FOR):
                 await self._idle.wait()
-                if self._recording:
-                    await asyncio.wait(self._recording)
+                while pending := self._ticketing | self._recording:
+                    await asyncio.wait(pending)
         if self._owns_http:
             await self._http.aclose()
 
@@ -652,7 +681,7 @@ class UploadGateway:
 
     async def handle(self, request: Request) -> Response:
         secret = str(request.path_params["ticket"])
-        if request.method == "GET":
+        if request.method in ("GET", "HEAD"):  # Starlette routes HEAD wherever it routes GET
             return await self._render_form(request, secret)
         response = await self._ingest(request, secret)
         after = BackgroundTasks()
@@ -823,7 +852,7 @@ class UploadGateway:
         now: datetime,
     ) -> Response:
         # Step 3: the atomic flip. From here on the ticket is spent.
-        redeemed = await self._store.redeem(ticket_hash, now)
+        redeemed = await self._closing_if_cancelled(record.id, self._store.redeem(ticket_hash, now))
         if isinstance(redeemed, RedeemError):
             code = "ticket_expired" if redeemed is RedeemError.EXPIRED else "ticket_used"
             return self._error_response(request, record, code)
@@ -831,6 +860,7 @@ class UploadGateway:
         # Steps 4 and 5.
         started = time.monotonic()
         with self._telemetry.upload(redeemed.id, dest.name) as span:
+            self._streaming.add(redeemed.id)
             try:
                 status, outcome = await self._forward(request, redeemed, dest, raw_file)
             except asyncio.CancelledError:
@@ -866,10 +896,50 @@ class UploadGateway:
         self, record_id: str, status: Status, outcome: Outcome, now: datetime
     ) -> asyncio.Task[bool]:
         """Start storing how an upload ended. The task says whether it was stored."""
-        task = asyncio.create_task(self._store_end(record_id, status, outcome, now))
+        return self._keep(self._store_end(record_id, status, outcome, now))
+
+    def _keep(self, work: Coroutine[Any, Any, bool]) -> asyncio.Task[bool]:
+        """Run ``work`` apart from the request it belongs to. ``aclose`` waits for it."""
+        task = asyncio.create_task(work)
         self._recording.add(task)
         task.add_done_callback(self._recording.discard)
         return task
+
+    async def _closing_if_cancelled(self, record_id: str, call: Awaitable[_T]) -> _T:
+        """Await a store call that issues a ticket or spends one. A request cancelled
+        meanwhile can't take that back, since the store may be past stopping, and nobody is
+        left to use the ticket. So the call runs on, and then the ticket is closed."""
+        task = asyncio.ensure_future(call)
+        self._ticketing.add(task)
+        task.add_done_callback(self._ticketing.discard)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            self._keep(self._close_after(task, record_id))
+            raise
+
+    async def _close_after(self, call: asyncio.Future[Any], record_id: str) -> bool:
+        # Not asyncio.timeout, which would cancel the call. A SQLite write goes on in its
+        # thread, and nobody would close the ticket it leaves.
+        await asyncio.wait({call}, timeout=_RECORD_FOR)
+        if not call.done():
+            logger.error("%s was cancelled, and stays open until the store answers", record_id)
+
+            def answered(call: asyncio.Future[Any]) -> None:
+                if not call.cancelled():  # as when the event loop ends
+                    self._keep(self._close_after(call, record_id))
+
+            call.add_done_callback(answered)
+            return False
+        try:
+            result = call.result()
+        except Exception as exc:
+            logger.warning("%s was cancelled, and then the store failed: %r", record_id, exc)
+            return False
+        if isinstance(result, RedeemError):
+            return True  # the ticket is another upload's
+        end = Outcome(error="abandoned")
+        return await self._store_end(record_id, Status.FAILED, end, self._clock())
 
     async def _store_end(
         self, record_id: str, status: Status, outcome: Outcome, now: datetime
@@ -897,6 +967,8 @@ class UploadGateway:
                 "%s ended %s, but the store did not confirm it", record_id, status, exc_info=failure
             )
             return False
+        finally:
+            self._streaming.discard(record_id)
 
     async def _authenticated(self, request: Request) -> tuple[Response | None, str | None]:
         """The principal the request proves, or the refusal to send instead."""
@@ -1185,8 +1257,7 @@ class UploadGateway:
             headers["WWW-Authenticate"] = challenge
         if _wants_html(request):
             response = _html(page.message("Upload failed", page.explain(code)), http_status)
-            if challenge is not None:
-                response.headers["WWW-Authenticate"] = challenge
+            response.headers.update(headers)
             return response
         return _json(body, http_status, headers)
 
@@ -1575,13 +1646,15 @@ async def _stop_reading(pump: asyncio.Task[None]) -> bool:
     return True
 
 
-def _no_answer(exc: Exception, timeout: float) -> str:
+def _no_answer(exc: Exception, timeout: float | httpx.Timeout | None) -> str:
     """Why a backend gave no answer, in words that are safe to log. Only the text of a
     network error is repeated, which is the system's. Other errors can quote what they
     tripped over, such as a header or part of the URL, which may be a credential."""
     name = type(exc).__name__
     if isinstance(exc, httpx.TimeoutException):
-        return f"{name} after {timeout:g} s"
+        # "ReadTimeout" is the one called "read".
+        seconds = _waits(timeout).get(name.removesuffix("Timeout").lower())
+        return name if seconds is None else f"{name} after {seconds:g} s"
     if not isinstance(exc, httpx.NetworkError):
         return name
     text = str(exc)
@@ -1593,6 +1666,14 @@ def _no_answer(exc: Exception, timeout: float) -> str:
             text = str(cause)
         cause = cause.__cause__ or cause.__context__
     return f"{name}: {text}" if text else name
+
+
+def _waits(timeout: float | httpx.Timeout | None) -> dict[str, float]:
+    """The seconds a destination may take over each step that has a limit. Its ``timeout``
+    is meant to be a number, but one with a ``url`` hands it to httpx, so whatever httpx
+    takes works there and may be in use."""
+    steps: dict[str, Any] = httpx.Timeout(timeout).as_dict()
+    return {k: s for k, s in steps.items() if isinstance(s, int | float) and math.isfinite(s)}
 
 
 def _upstream(
@@ -1633,9 +1714,8 @@ def _upstream(
 # ----- small helpers -------------------------------------------------------------------
 
 
-# How long past upload_timeout a redeemed record may sit before it is reported as
-# abandoned. The watchdog ends a live upload at upload_timeout, so a record still
-# redeemed after this belongs to a process that died.
+# Added to the time an upload may take, before one with no end on record is reported as
+# abandoned. Covers _RECORD_FOR, and clocks that differ a little.
 _ABANDON_GRACE = timedelta(seconds=30)
 
 

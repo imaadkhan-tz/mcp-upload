@@ -288,6 +288,39 @@ async def test_redis_does_not_refuse_an_owner_whose_used_tickets_another_replica
     assert await refused(two, make_record("a5", owner="alice"))
 
 
+async def test_redis_keeps_looking_while_it_finds_used_tickets() -> None:
+    # Under heavy use the places it frees are taken, and used, again before it gets one.
+    one, two = _two_replicas(limit=1)
+    enter, looks = two._open, 0
+
+    async def overtaken(**call: Any) -> Any:
+        nonlocal looks
+        if looks < 8:
+            record = make_record(f"a{looks}", owner="alice")
+            await one.put(record)
+            await _use(one, record)
+        looks += 1
+        return await enter(**call)
+
+    two._open = overtaken
+    assert not await refused(two, make_record("mine", owner="alice"))
+    assert looks == 9
+
+
+async def test_redis_looks_once_when_nothing_was_used() -> None:
+    one, two = _two_replicas(limit=1)
+    await one.put(make_record("a1", owner="alice"))
+    enter, looks = two._open, []
+
+    async def counted(**call: Any) -> Any:
+        looks.append(await enter(**call))
+        return looks[-1]
+
+    two._open = counted
+    assert await refused(two, make_record("a2", owner="alice"))
+    assert looks == [0]
+
+
 async def test_redis_counts_a_ticket_that_is_still_being_issued() -> None:
     # Another replica drops tickets it finds no record of. One that is only just being
     # issued must not look like that.
@@ -484,6 +517,22 @@ async def test_the_page_explains_the_refusal(serve: Callable[..., Served]) -> No
     await served.gate.wait_for(1)
     refusal = await served.send(await served.ticket("alice"), Accept="text/html")
     assert "Too many of your uploads are running. Wait for one to finish." in refusal.text
+    served.gate.open.set()
+    await running
+
+
+@pytest.mark.parametrize(
+    ("limit", "status"), [("max_in_flight", 503), ("max_in_flight_per_owner", 429)]
+)
+async def test_the_page_says_when_to_try_again(
+    serve: Callable[..., Served], limit: str, status: int
+) -> None:
+    served = serve(**{limit: 1})
+    running = asyncio.create_task(served.send(await served.ticket("alice")))
+    await served.gate.wait_for(1)
+    refusal = await served.send(await served.ticket("alice"), Accept="text/html")
+    assert (refusal.status_code, refusal.headers.get("retry-after")) == (status, "5")
+    assert refusal.headers["content-type"].startswith("text/html")
     served.gate.open.set()
     await running
 
