@@ -294,7 +294,8 @@ class UploadGateway:
         ``raw_uploads`` also accepts a POST or PUT whose body is the file itself, for
         clients that find a raw body easier than a form (``curl -T``, an S3-style
         uploader). The media type is the request's Content-Type and the filename comes
-        from a Content-Disposition request header or a ``filename`` query parameter.
+        from a Content-Disposition request header or a ``filename`` query parameter,
+        unless the ticket was issued with one.
         Every limit applies as it does to a form upload. A URL-encoded form body is
         never taken as a file. Off by default, and then anything but
         ``multipart/form-data`` is refused as before.
@@ -407,6 +408,7 @@ class UploadGateway:
         accept: tuple[str, ...] | None = None,
         expected_size: int | None = None,
         expected_digest: FileDigest | str | None = None,
+        filename: str | None = None,
     ) -> Issued:
         """Mint a ticket for ``destination``, which must be a registered name.
 
@@ -421,6 +423,10 @@ class UploadGateway:
         is refused with ``size_mismatch`` or ``digest_mismatch`` before the backend
         sees the end of the body, so a backend that commits only complete bodies never
         stores it.
+
+        ``filename`` names the file when that is known in advance. It is made safe like
+        any other, and used instead of the name the upload gives. One with nothing left
+        in it, such as ``".."``, is ignored.
 
         Per-ticket limits can only tighten the destination's defaults. A tool that
         passes a larger ``max_size`` than the destination allows gets the destination's.
@@ -446,6 +452,7 @@ class UploadGateway:
             accept=_narrow(dest.accept, accept),
             expected_size=expected_size,
             expected_sha256=expected_sha256,
+            filename=sanitize_filename(filename, default="") or None,
         )
         if ttl is not None and ttl <= timedelta(0):
             raise ValueError("ttl must be positive")
@@ -1331,7 +1338,7 @@ class _FileTarget(BaseTarget):
         # the one the gateway named for the file, so a value in it is the file, and
         # strict parsing already refuses a part under any other name. RFC 7578 only
         # says a filename SHOULD be sent, and some SEP-2631 clients never send one.
-        # It is then named by sanitize_filename's default.
+        # It then gets the ticket's filename, or sanitize_filename's default.
         declared = self.multipart_content_type
         if self.part_head_read:
             declared = self.part_content_type
@@ -1342,7 +1349,7 @@ class _FileTarget(BaseTarget):
                 # than record one value and let something else act on the other.
                 raise UploadError("invalid_media_type", "part Content-Type is ambiguous")
         self.media_type = _checked_media_type(declared, self._constraints)
-        self.filename = sanitize_filename(self.multipart_filename)
+        self.filename = self._constraints.filename or sanitize_filename(self.multipart_filename)
         self._state.started.set()
 
     async def on_data_received_async(self, chunk: bytes) -> None:

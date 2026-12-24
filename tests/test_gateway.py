@@ -281,6 +281,25 @@ async def test_part_without_filename_in_the_file_field_is_the_file(
     assert str(upstream.requests[0].url) == "http://backend.test/files/upload"
 
 
+async def test_a_name_given_at_issue_replaces_the_one_in_the_upload(
+    client: httpx.AsyncClient, gateway: UploadGateway, upstream: Upstream
+) -> None:
+    issued = await issue(gateway, filename='../say "hi".txt')
+    response = await post(client, issued.upload_url, [("file", "other.txt", b"x", "text/plain")])
+    assert response.status_code == 200, response.text
+    assert response.json()["file"]["name"] == 'say "hi".txt'
+    assert upstream.requests[0].url.path == '/files/say "hi".txt'
+
+
+@pytest.mark.parametrize("nothing", ["", "  ", "..", "\u200b"])
+async def test_an_unusable_name_at_issue_leaves_the_one_in_the_upload(
+    client: httpx.AsyncClient, gateway: UploadGateway, nothing: str
+) -> None:
+    issued = await issue(gateway, filename=nothing)
+    response = await post(client, issued.upload_url, [("file", "own.txt", b"x", "text/plain")])
+    assert response.json()["file"]["name"] == "own.txt"
+
+
 async def test_part_with_an_empty_filename_is_not_a_file(
     client: httpx.AsyncClient, gateway: UploadGateway, upstream: Upstream
 ) -> None:

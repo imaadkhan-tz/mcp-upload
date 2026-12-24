@@ -74,6 +74,7 @@ A `Destination` needs a `name` and either a `url` or a `sink`.
 | `owner` | none | The only user who can see or claim the file. Pass it to `status` and `claim` as well |
 | `expected_size` | none | The exact size the file must have |
 | `expected_digest` | none | The exact SHA-256 the file must have |
+| `filename` | the upload's own | What to call the file, whatever name the upload gives. `gateway.issue` only |
 
 ## The files extension
 
@@ -88,6 +89,8 @@ These are for `FilesExtension`, described in
 **For Claude, set `state_ttl` to one hour**, or two if a call takes several files. The
 default gives a link that lasts under seven minutes, and Claude asks for at least twenty.
 `receive` also takes `once`, on by default, which lets one call use its files only once.
+`file_argument` takes `require_digest`, off by default, which refuses a file whose SHA-256
+the client didn't give.
 
 ## Stores
 

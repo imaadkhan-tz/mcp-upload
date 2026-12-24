@@ -145,7 +145,7 @@ curl -T report.pdf -H "Content-Type: application/pdf" \
 - The filename comes from a `Content-Disposition` request header, where the RFC 8187
   form `filename*=UTF-8''...` wins over plain `filename=`, else from a `filename`
   query parameter, else it is `upload`. It is reduced to a safe base name like any
-  other.
+  other. A `filename` given to `gateway.issue` is used instead of all of these.
 - Every protection applies: the declared `Content-Length` precheck (exact, since the
   body is the file), `max_size` on the bytes seen, the declared size and digest before
   the end is forwarded, the stall and total timeouts, the drain after an early refusal,

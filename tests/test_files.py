@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 import httpx
 import pytest
+from pydantic import Field
 from starlette.applications import Starlette
 
 from mcp_upload import Destination, MemoryStore, Registry, SqliteStore, UploadGateway
@@ -198,7 +199,7 @@ def make_gateway(upstream: Upstream, store: MemoryStore, **options: Any) -> Uplo
 
 
 def build(framework: str, gateway: UploadGateway, runs: list[Any], options: dict[str, Any]) -> Any:
-    """The same four tools on either framework. Their annotations are set by hand
+    """The same tools on either framework. Their annotations are set by hand
     because each framework has its own context and result types."""
     server: Any
     context: Any
@@ -251,6 +252,31 @@ def build(framework: str, gateway: UploadGateway, runs: list[Any], options: dict
     @tool("files", list[report])
     async def save_many(ctx, files):  # type: ignore[no-untyped-def]
         return await finish(ctx, files)
+
+    # The places an author can put a description.
+    limits = Field(description="A PDF of up to 2 kB.", examples=["q3.pdf"])
+
+    @tool("file", Annotated[report, limits])
+    async def save_described(ctx, file):  # type: ignore[no-untyped-def]
+        return await finish(ctx, file)
+
+    @tool("file", report)
+    async def save_described_by_default(ctx, file=limits):  # type: ignore[no-untyped-def]
+        return await finish(ctx, file)
+
+    @tool("files", list[Annotated[report, limits]])
+    async def save_many_described(ctx, files):  # type: ignore[no-untyped-def]
+        return await finish(ctx, files)
+
+    checked = _files.file_argument(REPORTS, require_digest=True)
+
+    @tool("file", Annotated[_files.FileInput, checked, limits])
+    async def save_checked(ctx, file):  # type: ignore[no-untyped-def]
+        return await finish(ctx, file)
+
+    @tool("file", Annotated[_files.FileInput | None, checked, limits])
+    async def save_checked_or_nothing(ctx, file=None):  # type: ignore[no-untyped-def]
+        return await finish(ctx, file) if file is not None else answer("No file.")
 
     @tool("file", report | None)
     async def save_or_ask(ctx, file=None):  # type: ignore[no-untyped-def]
@@ -354,6 +380,90 @@ async def test_file_arguments_are_marked_inline_on_the_object_itself(serve: Serv
     assert optional["anyOf"] == [FILE_SCHEMA, {"type": "null"}]
     for schema in schemas.values():
         assert not {"x-mcp-file", "allOf", "anyOf", "oneOf", "$defs"} & set(schema)
+
+
+async def test_a_file_argument_keeps_the_description_its_author_gave_it(serve: Serve) -> None:
+    async with serve() as wire:
+        tools = (await wire.rpc("tools/list"))["result"]["tools"]
+    schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+    words = {"description": "A PDF of up to 2 kB.", "examples": ["q3.pdf"]}
+    assert schemas["save_described"]["properties"]["file"] == {**FILE_SCHEMA, **words}
+    assert schemas["save_described_by_default"]["properties"]["file"] == {**FILE_SCHEMA, **words}
+    assert schemas["save_many_described"]["properties"]["files"]["items"] == {
+        **FILE_SCHEMA,
+        **words,
+    }
+    optional = schemas["save_checked_or_nothing"]["properties"]["file"]
+    assert optional["description"] == words["description"]
+    # Only what the author wrote. The library's own words about the type stay out.
+    assert "description" not in schemas["save"]["properties"]["file"]
+
+
+async def test_a_tool_can_require_the_digest(serve: Serve) -> None:
+    async with serve() as wire:
+        tools = (await wire.rpc("tools/list"))["result"]["tools"]
+        [schema] = [t["inputSchema"] for t in tools if t["name"] == "save_checked"]
+        assert schema["properties"]["file"] == {
+            **FILE_SCHEMA,
+            "required": ["id", "mimeType", "size", "digest"],
+            "description": "A PDF of up to 2 kB.",
+            "examples": ["q3.pdf"],
+        }
+
+        for file in (described(), described(digest=None), described(b"")):
+            text = tool_error(await wire.call({"file": file}, tool="save_checked"))
+            assert "needs the file's sha-256 digest" in text
+        assert wire.store.puts == 0
+        assert wire.runs == []
+
+        arguments = {"file": described(digest={"algorithm": "sha-256", "value": b64(DATA)})}
+        state = await wire.upload(arguments, DATA, tool="save_checked")
+        assert "result" in await wire.call(arguments, state=state, tool="save_checked")
+        assert len(wire.runs) == 1
+
+
+async def test_a_digest_is_not_asked_of_a_file_that_was_left_out(serve: Serve) -> None:
+    async with serve() as wire:
+        for arguments in ({}, {"file": None}):
+            answer = await wire.call(arguments, tool="save_checked_or_nothing")
+            assert answer["result"]["content"][0]["text"] == "No file."
+        text = tool_error(await wire.call({"file": described()}, tool="save_checked_or_nothing"))
+        assert "needs the file's sha-256 digest" in text
+
+
+async def test_a_refusal_for_a_missing_digest_repeats_no_inline_data(serve: Serve) -> None:
+    data = base64.b64encode(DATA).decode()
+    async with serve() as wire:
+        text = tool_error(await wire.call({"file": described(data=data)}, tool="save_checked"))
+    assert "doesn't take a file's data" in text
+    assert data[-12:] not in text
+
+
+async def test_a_file_the_call_does_not_name_keeps_the_name_in_its_form(serve: Serve) -> None:
+    file = described()
+    del file["name"]
+    async with serve() as wire:
+        first = (await wire.call({"file": file}))["result"]
+        [target] = first["_meta"][FILES]["uploads"]
+        assert (await wire.send(target, DATA, {**file, "name": "own.txt"})).status_code == 200
+        assert "result" in await wire.call({"file": file}, state=first["requestState"])
+        [[received]] = wire.runs
+    assert received.name == "own.txt"
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["put", "form"])
+@pytest.mark.parametrize("name", ['say "hi".txt', "say %22hi%22.txt"], ids=["quotes", "percent"])
+async def test_a_file_keeps_its_name_whichever_way_it_travels(
+    serve: Serve, upstream: Upstream, raw: bool, name: str
+) -> None:
+    # A form writes both of these names as the second one, so the form can't tell them apart.
+    arguments = {"file": described(name=name)}
+    async with serve(raw_uploads=raw) as wire:
+        state = await wire.upload(arguments, DATA)
+        assert "result" in await wire.call(arguments, state=state)
+        [[received]] = wire.runs
+    assert received.name == name
+    assert upstream.requests[0].url.path == f"/staging/{received.record_id}/{name}"
 
 
 @pytest.mark.parametrize("raw", [True, False], ids=["put", "form"])

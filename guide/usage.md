@@ -518,6 +518,7 @@ from mcp_types import CallToolResult, InputRequiredResult, TextContent
 from mcp_upload import Destination
 from mcp_upload.adapters.mcp import attach
 from mcp_upload.adapters.mcp_files import FileInput, FilesExtension, file_argument
+from pydantic import Field
 
 staging = Destination(  # goes in the gateway's Registry
     name="staging",
@@ -532,7 +533,9 @@ server = MCPServer(
 )
 attach(server, gateway)
 
-ReportFile = Annotated[FileInput, file_argument(staging)]
+ReportFile = Annotated[
+    FileInput, file_argument(staging), Field(description="A file of up to 50 MiB.")
+]
 
 
 @server.tool()
@@ -543,25 +546,30 @@ async def save_report(
     if isinstance(received, InputRequiredResult):
         return received
     [report] = received
-    await move_from_staging(report.record_id, report.name, folder)  # your own code
+    await copy_from_staging(report.record_id, report.name, folder)  # your own code
     text = f"Saved {report.name} to {folder}."
     return CallToolResult(content=[TextContent(type="text", text=text)])
 ```
 
 - **`file_argument(destination)`** writes the schema a client recognizes, with the
   destination's own `accept` and `max_size`. `ReportFile | None` and `list[ReportFile]`
-  work too. For several files, pass them all to one `receive`.
+  work too. For several files, pass them all to one `receive`. State your limits in the
+  `description` as well, because that is what the model reads.
+- **`file_argument(destination, require_digest=True)`** refuses a call that leaves out a
+  file's SHA-256. Without it, `receive` checks the digest of a file that has one, and the
+  size of every file.
 - **`receive`** refuses a file on its description before any bytes move, issues a ticket
   for each, and on the second call confirms that each one arrived with the declared size
   and digest. It returns `ReceivedFile` values in the order given. `record_id` is the
   `{id}` in the destination's URL, so it says where the bytes are. An empty file is
-  never uploaded, so its `record_id` is `None` and there is nothing to move.
+  never uploaded, so its `record_id` is `None` and there is nothing to copy.
 - **`accept` is held against the declared type.** The gateway doesn't look at the bytes. If
   your tool needs a certain type, check them on the second call, before you act on them.
 - **Everything above `receive` runs twice**, so do nothing that matters there.
 - **Use a staging destination with `{id}` in its URL.** The bytes arrive before the tool has
   agreed to anything, and a call that is never finished leaves them there. With `{id}` one
-  upload can't replace another. Move the file on the second call, and clear out old ones.
+  upload can't replace another. Copy the file to its place on the second call, and clear
+  out staged files once they are older than `state_ttl`.
 - **Ask for nothing else in the same tool.** The extension allows one upload request per
   call, so a tool that also asks the user a question gets a `RuntimeError` from
   `receive`. Put the question in the arguments, or in another tool.
@@ -626,6 +634,15 @@ has the full list. The parts that touch this library:
   bearer token on uploads (`authenticate=`). A gateway anywhere else can't, because
   clients refuse to send the token there. Leave `authenticate=` off and get that host
   approved.
+- For a tool that takes several files, or large ones, use a gateway without
+  `authenticate=`, and get its host approved even if it is your MCP server's own. With the
+  user's token, Claude has to start every upload within five minutes of the first call, and
+  a large file can arrive 20 minutes after it, when the token may have expired.
+- Claude waits 60 seconds for an answer after the last byte of an upload, and for each
+  call. A destination's `timeout` is also 60 by default. Set it lower, such as
+  `timeout=45`, so that Claude gets the gateway's answer before it gives up. A backend
+  behind a `url` may still store a file it was too slow to confirm.
+- Keep a staged file until `state_ttl` has passed, even after the second call.
 - Claude wants a target to work for 20 minutes, or 75 when a call has several files. Set
   `state_ttl` and `RequestStateSecurity(ttl=...)` to one hour, or two. The gateway's
   `retention`, a day by default, has to be at least as long.
