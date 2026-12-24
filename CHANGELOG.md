@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.1 (2026-12-23)
 
 - **The log now says why a backend failed.** It used to give only a code such as
   `upstream_unreachable`. It now names the destination, with the HTTP status or the network
