@@ -38,7 +38,17 @@ from mcp_types import (
     MISSING_REQUIRED_CLIENT_CAPABILITY,
     InputRequiredResult,
 )
-from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetCoreSchemaHandler,
+    GetJsonSchemaHandler,
+    WithJsonSchema,
+)
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
+from pydantic_core.core_schema import no_info_after_validator_function
 
 from ..destinations import Destination
 from ..gateway import ClaimRefused, Issued, UploadGateway
@@ -91,7 +101,47 @@ class FileInput(BaseModel):
     data: str | None = Field(default=None, repr=False)
 
 
-def file_argument(destination: Destination) -> WithJsonSchema:
+class _FileArgument(WithJsonSchema):
+    """``WithJsonSchema`` that keeps what the author said in a ``Field`` next to it.
+    Pydantic applies that before this schema or after it, depending on how a framework
+    asks. FastMCP's way is before, and ``WithJsonSchema`` then drops it."""
+
+    def __init__(self, schema: JsonSchemaValue, *, require_digest: bool) -> None:
+        super().__init__(schema)
+        self._require_digest = require_digest
+
+    def __get_pydantic_core_schema__(
+        self, source: Any, handler: GetCoreSchemaHandler
+    ) -> CoreSchema:
+        schema = handler(source)
+        if not self._require_digest:
+            return schema
+        return no_info_after_validator_function(_with_digest, schema)
+
+    def __get_pydantic_json_schema__(
+        self, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        schema = super().__get_pydantic_json_schema__(core_schema, handler)
+        # The generated schema refers to FileInput's own, under anyOf if the argument is
+        # optional. What the author said stands beside that.
+        generated = handler(core_schema)
+        if not _GENERATED.isdisjoint(generated):
+            schema.update({k: v for k, v in generated.items() if k not in _GENERATED})
+        return schema
+
+
+_GENERATED = frozenset({"$ref", "anyOf"})
+
+
+def _with_digest(file: FileInput | None) -> FileInput | None:
+    # A call that also carries the bytes is left for receive to refuse. FastMCP's
+    # validation errors quote the input, and those bytes must not be repeated.
+    if file is not None and file.digest is None and not _inline(file):
+        raise ValueError("this tool needs the file's sha-256 digest")
+    return file
+
+
+def file_argument(destination: Destination, *, require_digest: bool = False) -> WithJsonSchema:
     """Marks a tool argument as a file the client can attach, for uploads that go to
     ``destination``::
 
@@ -102,7 +152,11 @@ def file_argument(destination: Destination) -> WithJsonSchema:
     The client is told the destination's own ``accept`` and ``max_size``, the limits
     ``receive`` enforces. ``accept`` is held against the type the client declares, and
     nobody looks at the bytes: a tool that needs a certain type has to check them.
-    ``ReportFile | None`` and ``list[ReportFile]`` work too."""
+    ``ReportFile | None`` and ``list[ReportFile]`` work too.
+
+    With ``require_digest`` a call that leaves out a file's SHA-256 is refused before the
+    tool runs. Without it the digest is checked when the client gives one, and the size
+    always is."""
     marker: dict[str, Any] = {}
     if destination.accept:
         marker["accept"] = list(destination.accept)
@@ -110,7 +164,7 @@ def file_argument(destination: Destination) -> WithJsonSchema:
         marker["maxSize"] = destination.max_size
     # Written out in full instead of generated: clients recognize a file argument by
     # exactly this shape, inline, with the marker on the object itself.
-    return WithJsonSchema(
+    return _FileArgument(
         {
             "type": "object",
             "x-mcp-file": marker,
@@ -128,8 +182,9 @@ def file_argument(destination: Destination) -> WithJsonSchema:
                     "required": ["algorithm", "value"],
                 },
             },
-            "required": ["id", "mimeType", "size"],
-        }
+            "required": ["id", "mimeType", "size", *(["digest"] if require_digest else [])],
+        },
+        require_digest=require_digest,
     )
 
 
@@ -382,6 +437,8 @@ class FilesFlow:
                         accept=(file.mime_type.split(";", 1)[0].strip().lower(),),
                         expected_size=file.size,
                         expected_digest=None if file.digest is None else file.digest.value,
+                        # A form would write both a quote and a literal %22 as %22.
+                        filename=file.name,
                     )
                 )
         except BaseException as exc:

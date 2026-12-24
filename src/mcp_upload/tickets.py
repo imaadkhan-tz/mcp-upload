@@ -79,6 +79,9 @@ class Constraints:
     #: upload whose bytes do not match is refused before the backend can commit it.
     expected_size: int | None = None
     expected_sha256: str | None = None
+    #: What to call the file, if that was settled in advance. Used instead of the name
+    #: the upload gives.
+    filename: str | None = None
 
     def allows(self, media_type: str | None) -> bool:
         """Match a declared media type against the accept list. Patterns are exact types
@@ -197,6 +200,7 @@ def dump_constraints(c: Constraints) -> dict[str, Any]:
         "accept": list(c.accept),
         "expected_size": c.expected_size,
         "expected_sha256": c.expected_sha256,
+        "filename": c.filename,
     }
 
 
@@ -206,6 +210,7 @@ def load_constraints(data: Mapping[str, Any]) -> Constraints:
         accept=tuple(data.get("accept") or ()),
         expected_size=data.get("expected_size"),
         expected_sha256=data.get("expected_sha256"),
+        filename=data.get("filename"),
     )
 
 

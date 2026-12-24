@@ -109,6 +109,21 @@ async def test_record_survives_redemption_and_reaches_a_terminal_state(store: St
     assert await store.get_by_hash(record.ticket_hash) == done
 
 
+async def test_every_constraint_survives_the_store(store: Store) -> None:
+    constraints = Constraints(
+        max_size=7,
+        accept=("text/plain",),
+        expected_size=7,
+        expected_sha256="ab",
+        filename='say "hi" \u00e9.txt',
+    )
+    record = make_record(constraints=constraints)
+    await store.put(record)
+    found = await store.get(record.id)
+    assert found is not None
+    assert found.constraints == constraints
+
+
 async def test_fifty_concurrent_claims_have_one_winner(store: Store) -> None:
     record = make_record(owner="alice", constraints=Constraints(max_size=10, expected_size=7))
     await store.put(record)

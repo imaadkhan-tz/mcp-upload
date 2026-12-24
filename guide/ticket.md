@@ -123,7 +123,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
    empty filename, or any other part is refused. Frameworks that silently keep one of
    two same-named parts are how a request passes validation on one and delivers the
    other. Filenames are reduced to a base name before forwarding, and a part without
-   one is named `upload`.
+   one is named `upload`. A `filename` given at issue is used instead of the part's.
 6. The terminal state is recorded. While the store is failing the gateway keeps trying for
    15 seconds before it answers, and it says `completed` only once the record is stored.
 

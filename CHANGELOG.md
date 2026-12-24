@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Changes to the [files extension](guide/usage.md#the-official-files-extension) after a check
+of 1.5.2 against its draft of 18 December 2026.
+
+- **Added: `file_argument(destination, require_digest=True)`** refuses a call that leaves out
+  a file's SHA-256, and tells clients that it's required. The digest was only checked when
+  a client gave one.
+- **Added: `gateway.issue(filename=...)`** names the file in advance. That name is used
+  instead of the one the upload gives. The files extension does this for a file the call
+  names.
+- **Fixed: on FastMCP, `Field(description=...)` on a file argument was dropped**, so the model
+  never saw it. On both frameworks it was also dropped inside `list[...]`.
+- **Fixed: a quote in a file's name arrived as `%22`** when the file came as a form. The tool
+  and the destination now get the name from the call. Uploads through the page or a plain
+  form still carry the name as the browser writes it.
+- **The guide covers more of [what Claude needs](guide/usage.md#the-official-files-extension)**:
+  when not to use the user's token, a lower `timeout` for the destination, and how long to
+  keep staged files.
+
 ## 1.5.2 (2026-12-23)
 
 Fixes from a review of everything since 1.2.1.

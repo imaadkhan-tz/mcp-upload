@@ -172,6 +172,21 @@ async def test_filename_sources(
     assert response.json()["file"]["name"] == expected
 
 
+async def test_a_name_given_at_issue_replaces_every_other_source(
+    client: httpx.AsyncClient, raw: UploadGateway
+) -> None:
+    issued = await raw.issue("files", filename="issued.txt")
+    response = await client.put(
+        issued.upload_url + "?filename=query.txt",
+        content=b"x",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": "attachment; filename=header.txt",
+        },
+    )
+    assert response.json()["file"]["name"] == "issued.txt"
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
