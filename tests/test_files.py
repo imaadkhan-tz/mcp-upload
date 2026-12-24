@@ -624,6 +624,14 @@ async def test_downloads_go_only_to_a_client_that_takes_them(
     assert without["content"] == with_it["content"]
 
 
+def test_printing_a_download_shows_no_credential() -> None:
+    download = _files.Download(
+        url="https://x.test/f?sig=s3cret", size=1, name="a.csv", headers={"X-Key": "s3cret"}
+    )
+    assert "s3cret" not in repr(download)
+    assert "a.csv" in repr(download)
+
+
 @pytest.mark.parametrize(
     "wrong",
     [

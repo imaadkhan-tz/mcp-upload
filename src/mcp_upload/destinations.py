@@ -51,15 +51,17 @@ class Destination:
     """
 
     name: str
-    url: str | None = None
+    # The url, the headers and the sink can hold a credential for the backend, so printing
+    # a destination shows none of them.
+    url: str | None = field(default=None, repr=False)
     method: str = "PUT"
-    headers: Mapping[str, str] = field(default_factory=dict)
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     encoding: Literal["raw", "multipart"] = "raw"
     field_name: str = "file"
     max_size: int | None = None
     accept: tuple[str, ...] = ()
     timeout: float = 60.0
-    sink: Sink | None = None
+    sink: Sink | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if (self.url is None) == (self.sink is None):

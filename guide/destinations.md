@@ -83,7 +83,7 @@ explicit:
 - If the sink raises, the upload fails as `sink_failed` (502). The exception is logged
   through the `mcp_upload` logger and never sent to the uploader.
 - If the sink returns before reading to the end, the upload fails as
-  `upstream_closed_early`.
+  `upstream_closed_early`. That and a sink that runs out of time are logged too.
 - Reads are backpressure: the gateway holds a few chunks at most, so a slow sink
   slows the client down.
 - The client-side limits (`stall_timeout`, `upload_timeout`, `max_in_flight`) apply as
