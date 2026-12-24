@@ -26,7 +26,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
 from urllib.parse import quote, urlsplit
@@ -155,14 +155,15 @@ class Download:
     """A file a tool hands back, at a URL that carries its own authorization, such as
     a presigned storage URL. ``size`` must be exact, and with ``sha256`` (hex) the
     client also checks the bytes. The URL must answer a GET with the file itself, not a
-    redirect. A mistake that would make clients refuse it raises ``ValueError``."""
+    redirect. A mistake that would make clients refuse it raises ``ValueError``. Printing
+    one shows neither the URL nor the headers."""
 
-    url: str
+    url: str = field(repr=False)
     size: int
     media_type: str = "application/octet-stream"
     name: str | None = None
     sha256: str | None = None
-    headers: Mapping[str, str] | None = None
+    headers: Mapping[str, str] | None = field(default=None, repr=False)
     expires_at: datetime | None = None
 
     def __post_init__(self) -> None:

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.1 (2026-12-23)
+
+- **The log now says why a backend failed.** It used to give only a code such as
+  `upstream_unreachable`. It now names the destination, with the HTTP status or the network
+  error: `backend for reports refused up_… with HTTP 503`. What the backend answered and
+  your credentials stay out of it, and the uploader still sees only the code. A sink that
+  returns too early or runs out of time is logged as that.
+- A destination whose URL can't be read now fails uploads as `upstream_unreachable`, not
+  `internal`. The traceback logged before could show part of a password in the URL.
+- **Printing an `Issued` no longer shows the link**, so logging one by accident gives nobody
+  a working ticket. Printing a `Destination` or a `Download` leaves out its URL, its headers
+  and, for a destination, its sink, since each can hold a credential.
+
 ## 1.5.0 (2026-12-23)
 
 [Limits for each user](guide/usage.md#limits-for-each-user), so one can't use up what

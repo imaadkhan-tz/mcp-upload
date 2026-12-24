@@ -73,13 +73,17 @@ What the library cannot do for you.
   Put the calls in the app's lifespan. FastMCP's `run()` exits on SIGTERM before the
   lifespan you gave the server has ended, so serve `mcp.http_app()` with uvicorn yourself.
 - **Logs.** The library logs through the `mcp_upload` logger: record ids, destination
-  names and outcome codes, never the ticket or the upload URL. Your access logs will
-  hold the ticket URL, so scrub the path or accept that a leaked log yields tickets
-  that work once and expire, in fifteen minutes by default and in two thirds of
-  `state_ttl` for the files extension. httpx logs the full URL of every request to a
-  backend at INFO, so raise the `httpx` logger to WARNING if a destination's URL holds a
-  secret. Don't log an `Issued` or a `Destination` either: printing one shows the ticket or
-  the backend's headers.
+  names and outcome codes, never the ticket or the upload URL. When a backend fails it
+  also logs the HTTP status or the network error. What the backend answered is never
+  logged, so look for the reason in the backend's own log. An exception your own code
+  raises (a sink, a store, an authenticator, `on_complete`) is logged as it is, so keep
+  secrets out of its text. Your access logs will hold the ticket URL, so scrub the path or
+  accept that a leaked log yields tickets that work once and expire, in fifteen minutes by
+  default and in two thirds of `state_ttl` for the files extension. httpx logs the full
+  URL of every request to a backend at INFO, so raise the `httpx` logger to WARNING if a
+  destination's URL holds a secret. Printing an `Issued`, a `Destination` or a `Download`
+  leaves out what could be a credential, but what `describe` and `FilesExtension.receive`
+  return can have upload URLs in it, so don't log that.
 
 ## Bearer tokens on uploads
 

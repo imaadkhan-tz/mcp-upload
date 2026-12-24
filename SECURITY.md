@@ -103,11 +103,14 @@ ceiling) run in the before-and-after comparisons for each release.
 - **Resources.** Each process streams at most `max_in_flight` uploads at once, refuses
   a body with more than 512 KiB that is not file data, and cuts off clients that stall
   or run past `upload_timeout`. Limits across processes belong at your proxy.
-- **Logs.** The library logs record ids and outcome codes and never the ticket or a
-  token. Your access logs will contain the ticket URL. Scrub the path or accept that a
-  leaked log yields tickets that work once and expire, in fifteen minutes by default
-  and in up to two thirds of `state_ttl` for the files extension. In bearer-only
-  mode the URL holds no secret. Keep `Authorization` out of your logs.
+- **Logs.** The library logs record ids, destination names, outcome codes and, when a
+  backend fails, its HTTP status or the network error. It never logs the ticket, a token or
+  what a backend answered. An exception your own code raises (a sink, a store, an
+  authenticator, `on_complete`) is logged as it is, so keep secrets out of its text. Your
+  access logs will contain the ticket URL. Scrub the path or accept that a leaked log yields
+  tickets that work once and expire, in fifteen minutes by default and in up to two thirds
+  of `state_ttl` for the files extension. In bearer-only mode the URL holds no secret. Keep
+  `Authorization` out of your logs.
 
 ## Supply chain
 

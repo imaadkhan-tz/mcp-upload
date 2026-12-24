@@ -147,7 +147,7 @@ ticket, so a stray or hostile non-multipart POST cannot burn someone's pending u
 | `client_disconnected` | 400 | Recorded on the record. No response reaches the client. |
 | `abandoned` | (status only) | The server stopped before the upload ended. Recorded at once when the server cancels a running upload, as [a clean shutdown](deploying.md#what-to-supply) can. If the process was killed, reported once `upload_timeout` plus 30 s has passed. |
 | `not_recorded` | 500 | Your backend took the file, but the store did not confirm the outcome within 15 seconds. [What to do with the file](usage.md#after-an-upload). |
-| `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed |
+| `upstream_unreachable`, `upstream_rejected` | 502 | Backend failure, mapped, never echoed. The log says why |
 | `upstream_closed_early` | 502 | The backend answered, or a sink returned, before the end of the upload |
 | `sink_failed` | 502 | A sink raised, or spent longer than the destination's `timeout` on one chunk or on finishing after the body ended. Never echoed. |
 

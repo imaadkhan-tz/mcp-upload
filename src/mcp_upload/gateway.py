@@ -41,7 +41,7 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -177,7 +177,7 @@ _RECORD_ID = re.compile(r"^up_[A-Za-z0-9_-]{1,64}$")
 
 class UploadError(Exception):
     """A failure with a code from ``ERROR_STATUS``. The code is what gets stored and
-    returned. The message is for logs only."""
+    returned. The message never is."""
 
     def __init__(
         self,
@@ -211,11 +211,13 @@ class Issued:
     """A freshly issued ticket. ``secret`` leaves the server exactly once, inside
     ``upload_url``. It is not stored anywhere. On a gateway built with
     ``ticket_in_url=False`` it is empty and ``upload_url`` names the record by its id,
-    since the bearer token is the credential there."""
+    since the bearer token is the credential there.
+
+    Printing one leaves out both, so that logging it gives nobody a working link."""
 
     record: Record
-    secret: str
-    upload_url: str
+    secret: str = field(repr=False)
+    upload_url: str = field(repr=False)
 
 
 class UploadGateway:
@@ -1035,12 +1037,22 @@ class UploadGateway:
             )
         except UploadError:
             raise
-        except httpx.HTTPError as exc:
-            raise UploadError("upstream_unreachable", str(exc)) from exc
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            reason = _no_answer(exc, dest.timeout)
+            logger.warning(
+                "no answer from the backend for %s on %s: %s", dest.name, record.id, reason
+            )
+            raise UploadError("upstream_unreachable", reason) from exc
         accepted = 200 <= response.status_code < 300
         if await _stop_reading(pump) and accepted:
             # The backend answered before the whole body was forwarded. There is no
             # sensible way to continue, so stop reading and report it.
+            logger.warning(
+                "backend for %s answered HTTP %d before it had all of %s",
+                dest.name,
+                response.status_code,
+                record.id,
+            )
             raise UploadError(
                 "upstream_closed_early",
                 "backend accepted before the upload finished",
@@ -1048,6 +1060,13 @@ class UploadGateway:
             )
         stream.raise_for_error()
         if not accepted:
+            # Its body may say more, but that can be anything, so it stays out of the log.
+            logger.warning(
+                "backend for %s refused %s with HTTP %d",
+                dest.name,
+                record.id,
+                response.status_code,
+            )
             raise UploadError(
                 "upstream_rejected",
                 f"backend returned {response.status_code}",
@@ -1110,12 +1129,20 @@ class UploadGateway:
             # A sink that saw UploadAborted and raised, or raised something of its own
             # after the upload failed, is reporting the upload's own failure.
             stream.raise_for_error()
+            if bound.expired() and isinstance(exc, TimeoutError):
+                logger.warning(
+                    "sink for %s ran out of time on %s (timeout %g s)",
+                    dest.name,
+                    record.id,
+                    dest.timeout,
+                )
+                raise UploadError("sink_failed", "sink did not finish in time") from exc
             logger.warning("sink for %s raised on %s: %r", dest.name, record.id, exc)
-            reason = "sink did not finish in time" if isinstance(exc, TimeoutError) else repr(exc)
-            raise UploadError("sink_failed", reason) from exc
+            raise UploadError("sink_failed", repr(exc)) from exc
         stopped = await _stop_reading(pump)
         stream.raise_for_error()
         if stopped or not stream.ended:
+            logger.warning("sink for %s returned before it had all of %s", dest.name, record.id)
             raise UploadError(
                 "upstream_closed_early", "the sink returned before the end of the upload"
             )
@@ -1546,6 +1573,26 @@ async def _stop_reading(pump: asyncio.Task[None]) -> bool:
     with contextlib.suppress(BaseException):
         await pump
     return True
+
+
+def _no_answer(exc: Exception, timeout: float) -> str:
+    """Why a backend gave no answer, in words that are safe to log. Only the text of a
+    network error is repeated, which is the system's. Other errors can quote what they
+    tripped over, such as a header or part of the URL, which may be a credential."""
+    name = type(exc).__name__
+    if isinstance(exc, httpx.TimeoutException):
+        return f"{name} after {timeout:g} s"
+    if not isinstance(exc, httpx.NetworkError):
+        return name
+    text = str(exc)
+    cause: BaseException | None = exc
+    for _ in range(10):  # the innermost says the most, and a chain can be a ring
+        if cause is None:
+            break
+        if isinstance(cause, OSError) and cause.errno is not None:
+            text = str(cause)
+        cause = cause.__cause__ or cause.__context__
+    return f"{name}: {text}" if text else name
 
 
 def _upstream(
