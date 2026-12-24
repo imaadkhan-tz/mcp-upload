@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.2 (2026-12-23)
 
 Fixes from a review of everything since 1.2.1.
 
